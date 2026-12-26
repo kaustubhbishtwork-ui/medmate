@@ -1,0 +1,29 @@
+[project]
+name = "medmate"
+version = "0.1.0"
+description = "Understand lab reports and organise medicines safely without storing patient data."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "flet==1.2.0",
+    "pypdf==7.4.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==8.3.5",
+]
+
+[tool.flet]
+org = "org.medmate"
+product = "MedMate"
+company = "MedMate Hackathon Team"
+copyright = "Not medical advice. For education and organisation only."
+
+[tool.flet.app]
+path = "src"
+exclude = [".env", ".env.*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
