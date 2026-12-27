@@ -96,7 +96,7 @@ Vitamin D 18 ng/mL 100 - 30
 def test_sample_lab_report_parses_expected_counts():
     report = parse_lab_report(SAMPLE_LAB_REPORT)
     assert len(report.results) == 7
-    assert report.unreadable == ["Patient Name: Jane Doe"]
+    assert report.unreadable == []
 
 
 def test_unknown_test_gets_generic_explanation_and_question():
@@ -207,3 +207,105 @@ def test_unit_mismatch_does_not_convert_or_assign_status():
     assert r is not None
     assert r.status == "Check units"
     assert "did not convert" in r.explanation.lower()
+
+
+def test_multiline_serum_urea_skips_method_line():
+    text = """SERUM UREA
+Method : Urease/Cobas Pure
+28 mg/dL
+15 - 45 mg/dL
+"""
+    report = parse_lab_report(text)
+    assert len(report.results) == 1
+    assert report.unreadable == []
+    res = report.results[0]
+    assert res.name == "SERUM UREA"
+    assert res.value == 28.0
+    assert res.unit == "mg/dL"
+    assert res.status == "In range"
+    assert all("Method" not in r.name for r in report.results)
+
+
+def test_method_line_alone_is_never_a_test():
+    report = parse_lab_report("Method : Urease/Cobas Pure")
+    assert report.results == []
+    assert report.unreadable == []
+
+
+def test_multiline_banded_cholesterol_borderline():
+    text = """TOTAL CHOLESTEROL 218 mg/dL
+Desirable <200
+Borderline 200-240
+High >240
+"""
+    report = parse_lab_report(text)
+    assert len(report.results) == 1
+    assert report.unreadable == []
+    res = report.results[0]
+    assert res.name == "TOTAL CHOLESTEROL"
+    assert res.value == 218.0
+    assert res.status == "Borderline"
+    assert res.band_label == "Borderline"
+
+
+def test_inline_banded_cholesterol_high_and_normal():
+    high = parse_lab_report("Total Cholesterol 255 mg/dL Desirable <200 | Borderline 200-240 | High >240")
+    assert len(high.results) == 1
+    assert high.results[0].status == "High"
+
+    normal = parse_lab_report("Total Cholesterol 180 mg/dL Desirable <200 | Borderline 200-240 | High >240")
+    assert len(normal.results) == 1
+    assert normal.results[0].status == "In range"
+
+
+def test_missing_range_row_gives_could_not_check_with_reason():
+    from labs import StructuredLabRow, evaluate_structured_row
+
+    res = evaluate_structured_row(StructuredLabRow(name="SERUM UREA", value="52", unit="mg/dL"))
+    assert res.status == "Check range"
+    assert res.status_reason is not None
+    assert "missing" in res.status_reason.lower()
+
+
+def test_ldl_74_matches_optimal_less_than_100_band():
+    from labs import RangeBand, StructuredLabRow, evaluate_structured_row
+
+    # 1. Multiline text report
+    text = """SERUM LDL CHOLESTEROL 74 mg/dL
+Optimal <100
+Near optimal 100-129
+Borderline high 130-159
+High 160-189
+Very high >=190
+"""
+    report = parse_lab_report(text)
+    assert len(report.results) == 1
+    assert report.results[0].status == "In range"
+    assert report.results[0].band_label == "Optimal"
+
+    # 2. Structured row with unit attached in limits ("<100 mg/dL")
+    res_unit = evaluate_structured_row(
+        StructuredLabRow(
+            name="LDL Cholesterol",
+            value="74",
+            unit="mg/dL",
+            range_bands=(
+                RangeBand(label="Optimal", limits="<100 mg/dL"),
+                RangeBand(label="Near optimal", limits="100-129 mg/dL"),
+            ),
+        )
+    )
+    assert res_unit.status == "In range"
+    assert res_unit.band_label == "Optimal"
+
+    # 3. Structured row where Gemini put limit inside label and left limits empty
+    res_merged = evaluate_structured_row(
+        StructuredLabRow(
+            name="LDL Cholesterol",
+            value="74",
+            unit="mg/dL",
+            range_bands=(RangeBand(label="Optimal <100", limits=""),),
+        )
+    )
+    assert res_merged.status == "In range"
+    assert res_merged.band_label == "Optimal"

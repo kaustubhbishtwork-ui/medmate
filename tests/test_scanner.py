@@ -11,6 +11,7 @@ from scanner import (
     extract_with_gemini,
     load_gemini_api_key,
     load_gemini_model,
+    resize_image_bytes,
     validate_and_load_file,
 )
 
@@ -168,6 +169,111 @@ def test_gemini_handles_blurry_response():
         )
 
 
+def test_resize_large_image_reduces_dimensions_and_never_logs_key(capsys):
+    import io
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (3200, 2400), color=(240, 240, 240)).save(buf, format="PNG")
+    big_png = buf.getvalue()
+
+    resized, mime = resize_image_bytes(big_png, "image/png", max_dim=1600)
+    assert mime == "image/jpeg"
+    assert len(resized) < len(big_png)
+    with Image.open(io.BytesIO(resized)) as out_img:
+        assert max(out_img.size) <= 1600
+
+    err = capsys.readouterr().err
+    assert "Image resized:" in err
+
+
+def test_gemini_logs_steps_without_key_or_report_text(capsys):
+    selected = validate_and_load_file("report.png", b"\x89PNGfakepng")
+    secret = "AIzaSecretDemoKey12345"
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": '{"status": "ok", "rows": [{"name": "Hemoglobin", "value": "10.2", "unit": "g/dL", "range": "12.0 - 15.5"}]}'}
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    extract_with_gemini(
+        selected,
+        api_key=secret,
+        consent_given=True,
+        client=_mock_client(handler),
+    )
+    err = capsys.readouterr().err
+    assert "Consent check: consent_given=True" in err
+    assert "Gemini request started:" in err
+    assert "Gemini response received: status=200" in err
+    assert secret not in err
+    assert "Hemoglobin" not in err
+
+
+def test_gemini_structured_json_with_range_bands_and_ignores_method():
+    selected = validate_and_load_file("report.png", b"\x89PNGfakepng")
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": (
+                                        '{"status": "ok", "rows": ['
+                                        '{"name": "Method : Urease/Cobas Pure", "value": "", "unit": "", "reference_range": "", "range_bands": []},'
+                                        '{"name": "SERUM UREA", "value": "52", "unit": "mg/dL", "reference_range": "15 - 45", "range_bands": []},'
+                                        '{"name": "Total Cholesterol", "value": "218", "unit": "mg/dL", "reference_range": "", '
+                                        '"range_bands": [{"label": "Desirable", "limits": "<200"}, {"label": "Borderline", "limits": "200-240"}, {"label": "High", "limits": ">240"}]}'
+                                        "]}"
+                                    )
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    result = extract_with_gemini(
+        selected,
+        api_key="demo-key",
+        consent_given=True,
+        client=_mock_client(handler),
+    )
+    assert len(result.rows) == 2
+    assert result.rows[0].name == "SERUM UREA"
+    assert result.rows[0].value == "52"
+    assert result.rows[1].name == "Total Cholesterol"
+    assert len(result.rows[1].range_bands) == 3
+    assert result.rows[1].range_bands[1].label == "Borderline"
+
+
+def test_text_pdf_returns_structured_rows():
+    pdf_bytes = _make_pdf_bytes("SERUM UREA 52 mg/dL 15 - 45 mg/dL")
+    selected = validate_and_load_file("urea.pdf", pdf_bytes)
+    result = extract_report_text(selected, api_key="", consent_given=False)
+    assert result.source == "text_pdf"
+    assert result.used_gemini is False
+    assert len(result.rows) == 1
+    assert result.rows[0].name == "SERUM UREA"
+    assert result.rows[0].value == "52"
+
+
 def test_gemini_handles_wrong_api_key():
     selected = validate_and_load_file("report.jpg", b"\xff\xd8\xff")
 
@@ -287,6 +393,111 @@ def test_gemini_structured_json_blurry_status():
             consent_given=True,
             client=_mock_client(handler),
         )
+
+
+def test_resize_large_image_reduces_dimensions_and_never_logs_key(capsys):
+    import io
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (3200, 2400), color=(240, 240, 240)).save(buf, format="PNG")
+    big_png = buf.getvalue()
+
+    resized, mime = resize_image_bytes(big_png, "image/png", max_dim=1600)
+    assert mime == "image/jpeg"
+    assert len(resized) < len(big_png)
+    with Image.open(io.BytesIO(resized)) as out_img:
+        assert max(out_img.size) <= 1600
+
+    err = capsys.readouterr().err
+    assert "Image resized:" in err
+
+
+def test_gemini_logs_steps_without_key_or_report_text(capsys):
+    selected = validate_and_load_file("report.png", b"\x89PNGfakepng")
+    secret = "AIzaSecretDemoKey12345"
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": '{"status": "ok", "rows": [{"name": "Hemoglobin", "value": "10.2", "unit": "g/dL", "range": "12.0 - 15.5"}]}'}
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    extract_with_gemini(
+        selected,
+        api_key=secret,
+        consent_given=True,
+        client=_mock_client(handler),
+    )
+    err = capsys.readouterr().err
+    assert "Consent check: consent_given=True" in err
+    assert "Gemini request started:" in err
+    assert "Gemini response received: status=200" in err
+    assert secret not in err
+    assert "Hemoglobin" not in err
+
+
+def test_gemini_structured_json_with_range_bands_and_ignores_method():
+    selected = validate_and_load_file("report.png", b"\x89PNGfakepng")
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": (
+                                        '{"status": "ok", "rows": ['
+                                        '{"name": "Method : Urease/Cobas Pure", "value": "", "unit": "", "reference_range": "", "range_bands": []},'
+                                        '{"name": "SERUM UREA", "value": "52", "unit": "mg/dL", "reference_range": "15 - 45", "range_bands": []},'
+                                        '{"name": "Total Cholesterol", "value": "218", "unit": "mg/dL", "reference_range": "", '
+                                        '"range_bands": [{"label": "Desirable", "limits": "<200"}, {"label": "Borderline", "limits": "200-240"}, {"label": "High", "limits": ">240"}]}'
+                                        "]}"
+                                    )
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    result = extract_with_gemini(
+        selected,
+        api_key="demo-key",
+        consent_given=True,
+        client=_mock_client(handler),
+    )
+    assert len(result.rows) == 2
+    assert result.rows[0].name == "SERUM UREA"
+    assert result.rows[0].value == "52"
+    assert result.rows[1].name == "Total Cholesterol"
+    assert len(result.rows[1].range_bands) == 3
+    assert result.rows[1].range_bands[1].label == "Borderline"
+
+
+def test_text_pdf_returns_structured_rows():
+    pdf_bytes = _make_pdf_bytes("SERUM UREA 52 mg/dL 15 - 45 mg/dL")
+    selected = validate_and_load_file("urea.pdf", pdf_bytes)
+    result = extract_report_text(selected, api_key="", consent_given=False)
+    assert result.source == "text_pdf"
+    assert result.used_gemini is False
+    assert len(result.rows) == 1
+    assert result.rows[0].name == "SERUM UREA"
+    assert result.rows[0].value == "52"
 
 
 def test_gemini_handles_rate_limit():
