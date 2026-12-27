@@ -64,7 +64,7 @@ def resize_image_bytes(
         return data, mime_type
     return data, mime_type
 # Public HTTPS origin only. Leave empty until the Render deployment is verified.
-BACKEND_URL = ""
+BACKEND_URL = "https://medmate-scanner.onrender.com"
 
 
 SUPPORTED_EXTENSIONS: dict[str, str] = {
