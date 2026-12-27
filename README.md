@@ -60,7 +60,7 @@ The endpoint accepts raw JPEG, PNG and PDF bodies up to 10 MiB and checks file s
 Run the following from the repository root after setup.
 
     uv run --extra dev flet build apk
-    adb install -r build/apk/app-release.apk
+    adb install -r build/apk/medmate.apk
 
 On Windows, if Flutter reports that plugins require symlink support, enable Developer Mode or rename only the generated build/flutter/windows directory to windows-unused and rerun the Android build.
 
