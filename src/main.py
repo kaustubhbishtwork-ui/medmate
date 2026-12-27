@@ -362,7 +362,8 @@ def main(page: ft.Page) -> None:
         label="Lab report lines",
         hint_text="Hemoglobin 10.2 g/dL 12.0 - 15.5\nTotal Cholesterol 185 mg/dL < 200",
         multiline=True,
-        min_lines=4,
+        min_lines=2,
+        text_vertical_align=ft.VerticalAlignment.START,
         max_lines=10,
         text_size=15,
         border_radius=14,
@@ -936,17 +937,17 @@ def main(page: ft.Page) -> None:
         _clear_selected_file()
 
     report_tab_view = ft.ListView(
-        expand=True, padding=ft.Padding.all(18), spacing=14,
+        expand=True, padding=ft.Padding.symmetric(horizontal=16, vertical=10), spacing=10,
         controls=[
             ui.intro(),
-            ui.note("Not medical advice. Leave out personal details."),
+            ui.note("Not medical advice. Omit personal details."),
             ui.action("Take photo", ft.Icons.PHOTO_CAMERA_OUTLINED, on_take_photo),
             ui.action("Upload report", ft.Icons.UPLOAD_FILE_OUTLINED, on_upload_report,
                       secondary=True),
-            ui.note("JPG, PNG or PDF up to 10 MB. Text PDFs stay on this device. "
+            ui.note("JPG, PNG or PDF up to 10 MB. Text PDFs stay local. "
                     "Cloud scans require your consent.", ft.Icons.LOCK_OUTLINE),
             preview_host, scan_status_text, rows_editor_col,
-            ft.Divider(height=12, color=ui.LINE),
+            ft.Divider(height=6, color=ui.LINE),
             ui.heading("Enter one test per line"),
             report_input, report_confirm_cb, analyze_button,
             ui.tools(on_load_sample_report, on_clear_report),
@@ -963,7 +964,8 @@ def main(page: ft.Page) -> None:
         label="One medicine per line",
         hint_text="Tab Metformin 500 mg 1-0-1 after food x 30 days\nTab Paracetamol 500 mg SOS",
         multiline=True,
-        min_lines=4,
+        min_lines=2,
+        text_vertical_align=ft.VerticalAlignment.START,
         max_lines=10,
         text_size=15,
         border_radius=14,
@@ -1300,16 +1302,16 @@ def main(page: ft.Page) -> None:
         render_meds()
 
     meds_tab_view = ft.ListView(
-        expand=True, padding=ft.Padding.all(18), spacing=14,
+        expand=True, padding=ft.Padding.symmetric(horizontal=16, vertical=10), spacing=10,
         controls=[
             ui.intro(medicines=True),
-            ui.note("For organisation only. Leave out personal details."),
+            ui.note("Leave out personal details."),
             ui.heading("Prescription"),
             meds_input,
             ui.action("Review medicines", ft.Icons.PLAYLIST_ADD_CHECK_ROUNDED, on_parse_meds),
             ui.tools(on_load_sample_meds, on_clear_meds),
             ui.heading("Entries to verify"), meds_cards_col,
-            ft.Divider(height=12, color=ui.LINE),
+            ft.Divider(height=6, color=ui.LINE),
             ui.heading("Daily schedule"), schedule_col, export_button,
         ],
     )
@@ -1344,6 +1346,8 @@ def main(page: ft.Page) -> None:
             ft.TabBarView(expand=True, controls=[report_tab_view, meds_tab_view]),
             ft.Divider(height=1, color=ui.LINE),
             ft.TabBar(
+                scrollable=False, tab_alignment=ft.TabAlignment.FILL,
+                label_padding=ft.Padding.symmetric(horizontal=4),
                 indicator_color=ui.PINE, label_color=ui.PINE, divider_height=0,
                 unselected_label_color=ui.MUTED,
                 tabs=[

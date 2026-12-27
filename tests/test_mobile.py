@@ -89,3 +89,15 @@ def test_privacy_notice_and_illustrations():
     assert "Render" in notice.content.value and "Gemini" in notice.content.value
     notice.actions[0].on_click(None)
     page.pop_dialog.assert_called_once()
+
+
+def test_phone_tabs_share_width_and_inputs_grow_with_content():
+    page = MagicMock()
+    main.main(page)
+    controls = list(descendants(page.add.call_args.args[0]))
+    bar = next(c for c in controls if isinstance(c, main.ft.TabBar))
+    assert not bar.scrollable
+    assert bar.tab_alignment == main.ft.TabAlignment.FILL
+    fields = [c for c in controls if isinstance(c, main.ft.TextField) and c.multiline]
+    assert len(fields) == 2
+    assert all(f.min_lines == 2 and f.max_lines >= 10 for f in fields)

@@ -43,16 +43,16 @@ def intro(medicines=False):
        stroke-linecap="round" fill="none">{art}
     <path d="M98 18v14m-7-7h14M9 67v10m-5-5h10"/></g></svg>"""
     title = "Medicines" if medicines else "Lab report"
-    caption = ("Check each entry against your prescription before scheduling reminders."
-               if medicines else "Compare your results with the ranges on your report.")
+    caption = ("Check your prescription before setting reminders."
+               if medicines else "Compare results with your report’s ranges.")
     return ft.Container(
-        bgcolor=MINT, border_radius=20, padding=18,
+        bgcolor=MINT, border_radius=18, padding=14,
         content=ft.Row(spacing=8, controls=[
             ft.Column(expand=True, spacing=6, controls=[
-                ft.Text(title, size=27, weight=ft.FontWeight.W_700, color=INK),
+                ft.Text(title, size=25, weight=ft.FontWeight.W_700, color=INK),
                 ft.Text(caption, size=15, color=INK),
             ]),
-            ft.Image(src=svg, width=88, height=86, fit=ft.BoxFit.CONTAIN,
+            ft.Image(src=svg, width=76, height=74, fit=ft.BoxFit.CONTAIN,
                      exclude_from_semantics=True),
         ]),
     )
