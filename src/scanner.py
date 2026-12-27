@@ -16,13 +16,55 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 from typing import Literal
 
 import httpx
 from pypdf import PdfReader
 
+from labs import RangeBand, StructuredLabRow, is_metadata_line, parse_lab_text_to_rows
+
+try:
+    from PIL import Image, ImageOps
+except ImportError:  # pragma: no cover - optional fallback if Pillow is absent
+    Image = None  # type: ignore[assignment]
+    ImageOps = None  # type: ignore[assignment]
+
 MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB limit for mobile responsiveness & API safety
+MAX_IMAGE_DIMENSION = 1600
 MIN_TEXT_PDF_CHARS = 25
+def log_step(step: str) -> None:
+    """Log a non-sensitive workflow step to stderr without ever logging keys or report text."""
+    print(f"[MedMate] {step}", file=sys.stderr, flush=True)
+
+
+def resize_image_bytes(
+    data: bytes,
+    mime_type: str,
+    max_dim: int = MAX_IMAGE_DIMENSION,
+) -> tuple[bytes, str]:
+    """Downscale large images before sending to Gemini to keep mobile requests fast."""
+    if Image is None or ImageOps is None or not mime_type.startswith("image/"):
+        return data, mime_type
+    try:
+        with Image.open(io.BytesIO(data)) as opened:
+            img = ImageOps.exif_transpose(opened)
+            width, height = img.size
+            if max(width, height) <= max_dim and len(data) <= 1_500_000:
+                return data, mime_type
+            img.thumbnail((max_dim, max_dim))
+            if img.mode not in ("RGB", "L"):
+                img = img.convert("RGB")
+            out = io.BytesIO()
+            img.save(out, format="JPEG", quality=85, optimize=True)
+            resized = out.getvalue()
+            if len(resized) < len(data):
+                log_step(f"Image resized: {len(data)} bytes -> {len(resized)} bytes")
+                return resized, "image/jpeg"
+    except Exception:
+        # Keep original bytes if image decoding/resizing is unsupported (e.g. minimal test stubs)
+        return data, mime_type
+    return data, mime_type
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ENV_PATH = PROJECT_ROOT / ".env"
@@ -74,17 +116,23 @@ SourceKind = Literal["text_pdf", "gemini_image", "gemini_scanned_pdf"]
 _GEMINI_PROMPT = (
     "Transcribe a medical lab report image or scanned PDF into JSON.\n"
     "Return a JSON object with this exact shape:\n"
-    '{"status": "ok", "rows": [{"name": "...", "value": "...", "unit": "...", "range": "..."}]}\n'
+    '{"status": "ok", "rows": ['
+    '{"name": "...", "value": "...", "unit": "...", "reference_range": "...", '
+    '"range_bands": [{"label": "...", "limits": "..."}]}]}\n'
     "Rules:\n"
+    "- Produce ONE object per lab test. Join a test's name, value, unit, and range even when they span multiple lines.\n"
+    "- NEVER treat 'Method:', 'Instrument:', 'Specimen:', 'Sample:', 'Remark:', or patient header lines as tests.\n"
     "- Copy ONLY what is clearly printed on the page.\n"
     "- NEVER guess, infer, estimate, or invent any missing value, unit, or reference range.\n"
-    "- If a field is not printed on the page, leave it as an empty string \"\".\n"
-    "- Preserve numbers, commas (including Indian commas like 1,25,000), flags, word results "
-    "(e.g. Positive/Negative), and age/sex ranges exactly as printed.\n"
+    "- If a field is not printed, leave it as \"\" (or [] for range_bands).\n"
+    "- For banded ranges (e.g. Desirable <200 / Borderline 200-240 / High >240), put each band in range_bands "
+    "with its exact printed label and limits, and leave reference_range as \"\".\n"
+    "- Preserve numbers, commas (including Indian commas like 1,25,000), word results (Positive/Negative), "
+    "and age/sex ranges exactly as printed.\n"
     "- Omit personal identifiers (patient name, ID, phone, address, doctor name).\n"
     "- If the whole image is too blurry, dark, or not a lab report, return:\n"
     '  {"status": "blurry", "rows": []}\n'
-    "- Do not add commentary, markdown, or diagnoses."
+    "- Do not calculate High/Low/Normal, and do not add commentary, markdown, or diagnoses."
 )
 
 
@@ -119,11 +167,13 @@ class SelectedReportFile:
 
 @dataclass(frozen=True)
 class ExtractionResult:
-    """Result of extracting text lines from an uploaded report."""
+    """Result of extracting text lines and structured rows from an uploaded report."""
 
     text: str
     source: SourceKind
     used_gemini: bool
+    rows: tuple[StructuredLabRow, ...] = ()
+    unreadable: tuple[str, ...] = ()
 
 
 def validate_and_load_file(
@@ -199,24 +249,49 @@ def _clean_gemini_output(raw_text: str) -> str:
     return "\n".join(lines).strip()
 
 
-def _format_structured_rows(rows: list) -> str:
-    """Format structured Gemini rows into clean editable lines without inventing missing fields."""
-    lines: list[str] = []
+def _parse_structured_rows(rows: list) -> list[StructuredLabRow]:
+    """Convert raw Gemini JSON row dicts into StructuredLabRow objects without inventing fields."""
+    parsed_rows: list[StructuredLabRow] = []
     for item in rows:
         if not isinstance(item, dict):
             continue
         name = str(item.get("name") or "").strip()
+        if not name or is_metadata_line(name):
+            continue
         value = str(item.get("value") or "").strip()
         unit = str(item.get("unit") or "").strip()
-        ref_range = str(item.get("range") or "").strip()
-        parts = [p for p in (name, value, unit, ref_range) if p]
-        if not parts:
-            continue
-        lines.append(" ".join(parts))
-    return "\n".join(lines).strip()
+        ref_range = str(item.get("reference_range") or item.get("range") or "").strip()
+
+        bands_list: list[RangeBand] = []
+        raw_bands = item.get("range_bands")
+        if isinstance(raw_bands, list):
+            for band in raw_bands:
+                if not isinstance(band, dict):
+                    continue
+                label = str(band.get("label") or "").strip()
+                limits = str(band.get("limits") or "").strip()
+                if label or limits:
+                    bands_list.append(RangeBand(label=label, limits=limits))
+
+        parsed_rows.append(
+            StructuredLabRow(
+                name=name,
+                value=value,
+                unit=unit,
+                reference_range=ref_range,
+                range_bands=tuple(bands_list),
+            )
+        )
+    return parsed_rows
 
 
-def _parse_gemini_response_text(payload: dict) -> str:
+def _format_structured_rows(rows: list) -> str:
+    """Format structured Gemini rows into clean editable lines without inventing missing fields."""
+    structured = _parse_structured_rows(rows)
+    return "\n".join(r.to_line() for r in structured if r.to_line()).strip()
+
+
+def _parse_gemini_payload(payload: dict) -> tuple[str, list[StructuredLabRow]]:
     candidates = payload.get("candidates") or []
     if not candidates:
         raise ScanError(
@@ -226,23 +301,33 @@ def _parse_gemini_response_text(payload: dict) -> str:
     raw_text = "\n".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
     cleaned = _clean_gemini_output(raw_text)
     if not cleaned:
-        return ""
+        return "", []
 
-    # Prefer structured JSON response from Gemini
     try:
         parsed = json.loads(cleaned)
     except json.JSONDecodeError:
-        return cleaned
+        rows, _ = parse_lab_text_to_rows(cleaned)
+        return cleaned, rows
 
     if isinstance(parsed, dict):
         if str(parsed.get("status", "")).lower() == "blurry":
-            return "BLURRY"
-        rows = parsed.get("rows")
-        if isinstance(rows, list):
-            return _format_structured_rows(rows)
+            return "BLURRY", []
+        raw_rows = parsed.get("rows")
+        if isinstance(raw_rows, list):
+            structured = _parse_structured_rows(raw_rows)
+            text = "\n".join(r.to_line() for r in structured if r.to_line()).strip()
+            return text, structured
     if isinstance(parsed, list):
-        return _format_structured_rows(parsed)
-    return cleaned
+        structured = _parse_structured_rows(parsed)
+        text = "\n".join(r.to_line() for r in structured if r.to_line()).strip()
+        return text, structured
+    rows, _ = parse_lab_text_to_rows(cleaned)
+    return cleaned, rows
+
+
+def _parse_gemini_response_text(payload: dict) -> str:
+    text, _ = _parse_gemini_payload(payload)
+    return text
 
 
 def _log_gemini_error(status_code: int, model: str, err_msg: str, api_key: str) -> None:
@@ -264,6 +349,7 @@ def extract_with_gemini(
     client: httpx.Client | None = None,
 ) -> ExtractionResult:
     """Send an image or scanned PDF to the Gemini API after checking consent and API key."""
+    log_step(f"Consent check: consent_given={consent_given}")
     if not consent_given:
         raise ScanError(
             "Please tick the consent box to agree before sending this file to Google's Gemini API."
@@ -276,9 +362,10 @@ def extract_with_gemini(
             "to read photos or scanned PDFs, or type the report lines manually."
         )
 
+    send_bytes, send_mime = resize_image_bytes(file.data, file.mime_type)
     resolved_model = (model or load_gemini_model()).strip() or DEFAULT_GEMINI_MODEL
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{resolved_model}:generateContent"
-    encoded_data = base64.b64encode(file.data).decode("ascii")
+    encoded_data = base64.b64encode(send_bytes).decode("ascii")
     payload = {
         "contents": [
             {
@@ -286,7 +373,7 @@ def extract_with_gemini(
                     {"text": _GEMINI_PROMPT},
                     {
                         "inline_data": {
-                            "mime_type": file.mime_type,
+                            "mime_type": send_mime,
                             "data": encoded_data,
                         }
                     },
@@ -303,15 +390,21 @@ def extract_with_gemini(
         "x-goog-api-key": cleaned_key,
     }
 
+    log_step(
+        f"Gemini request started: model={resolved_model}, mime={send_mime}, bytes={len(send_bytes)}"
+    )
+    t0 = time.monotonic()
     owns_client = client is None
     http_client = client or httpx.Client(timeout=timeout)
     try:
         response = http_client.post(url, json=payload, headers=headers)
     except httpx.TimeoutException as exc:
+        log_step(f"Gemini request timed out after {time.monotonic() - t0:.1f}s")
         raise ScanError(
             "The request timed out. Check your internet connection and try again."
         ) from exc
     except httpx.NetworkError as exc:
+        log_step(f"Gemini network error after {time.monotonic() - t0:.1f}s")
         raise ScanError(
             "No internet connection detected. Connect to the internet to scan with Gemini, "
             "or type the report lines manually."
@@ -319,6 +412,10 @@ def extract_with_gemini(
     finally:
         if owns_client:
             http_client.close()
+
+    log_step(
+        f"Gemini response received: status={response.status_code}, elapsed={time.monotonic() - t0:.2f}s"
+    )
 
     if response.status_code >= 400:
         err_msg = ""
@@ -368,7 +465,7 @@ def extract_with_gemini(
             "Received an unexpected response from Gemini. Please try again."
         ) from exc
 
-    text = _parse_gemini_response_text(data)
+    text, structured_rows = _parse_gemini_payload(data)
     if not text or text.upper() == "BLURRY":
         raise ScanError(
             "The photo or scan looks too blurry or unreadable. "
@@ -376,7 +473,12 @@ def extract_with_gemini(
         )
 
     source: SourceKind = "gemini_scanned_pdf" if file.is_pdf else "gemini_image"
-    return ExtractionResult(text=text, source=source, used_gemini=True)
+    return ExtractionResult(
+        text=text,
+        source=source,
+        used_gemini=True,
+        rows=tuple(structured_rows),
+    )
 
 
 def extract_report_text(
@@ -391,10 +493,18 @@ def extract_report_text(
     if file.is_pdf:
         pdf_text = extract_text_from_pdf(file.data)
         if len(pdf_text) >= MIN_TEXT_PDF_CHARS:
+            pdf_rows, pdf_unreadable = parse_lab_text_to_rows(pdf_text)
+            display_text = (
+                "\n".join(r.to_line() for r in pdf_rows if r.to_line()).strip()
+                if pdf_rows
+                else pdf_text
+            )
             return ExtractionResult(
-                text=pdf_text,
+                text=display_text,
                 source="text_pdf",
                 used_gemini=False,
+                rows=tuple(pdf_rows),
+                unreadable=tuple(pdf_unreadable),
             )
     resolved_key = load_gemini_api_key() if api_key is None else api_key
     resolved_model = load_gemini_model() if model is None else model
