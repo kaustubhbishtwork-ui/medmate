@@ -45,3 +45,47 @@ def test_mobile_capture_and_upload(monkeypatch):
     asyncio.run(button("Upload report").on_click(None))
     picker.assert_awaited_once_with(with_data=True)
     assert any(isinstance(c, main.ft.Image) and c.src == b"png" for c in descendants(root))
+
+
+def test_medicine_workspace_review_edit_and_clear():
+    page = MagicMock()
+    main.main(page)
+    root = page.add.call_args.args[0]
+    tabs = next(c for c in descendants(root) if isinstance(c, main.ft.TabBarView))
+    medicines = tabs.controls[1]
+
+    def find(attr, value):
+        return next(c for c in descendants(medicines) if getattr(c, attr, None) == value)
+
+    export = find("content", "Export calendar (.ics)")
+    assert export.disabled
+    find("content", "Load sample").on_click(None)
+    check = find("label", "I have checked this against the prescription")
+    check.value = True
+    check.on_change(MagicMock(control=check))
+    assert not export.disabled
+    dose = find("label", "Dose")
+    dose.value = "edited"
+    dose.on_change(MagicMock(control=dose))
+    assert not check.value and export.disabled
+    find("content", "Clear").on_click(None)
+    assert not find("label", "One medicine per line").value
+
+
+def test_privacy_notice_and_illustrations():
+    from xml.etree import ElementTree
+
+    page = MagicMock()
+    main.main(page)
+    root = page.add.call_args.args[0]
+    images = [c for c in descendants(root) if isinstance(c, main.ft.Image)]
+    assert len(images) == 2
+    for image in images:
+        assert ElementTree.fromstring(image.src).tag.endswith("svg")
+    privacy = next(c for c in descendants(root) if isinstance(c, main.ft.IconButton)
+                   and c.tooltip == "Privacy and safety")
+    privacy.on_click(None)
+    notice = page.show_dialog.call_args.args[0]
+    assert "Render" in notice.content.value and "Gemini" in notice.content.value
+    notice.actions[0].on_click(None)
+    page.pop_dialog.assert_called_once()

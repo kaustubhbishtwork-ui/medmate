@@ -14,6 +14,7 @@ import flet as ft
 import flet_camera as fc
 import flet_permission_handler as ph
 
+import design as ui
 from advice import EMERGENCY_NOTICE, get_result_advice
 from labs import (
     SAMPLE_LAB_REPORT,
@@ -59,7 +60,7 @@ _STATUS_STYLE: dict[str, tuple[str, str, ft.IconData]] = {
     "High": (ft.Colors.RED_800, ft.Colors.RED_50, ft.Icons.ARROW_UPWARD_ROUNDED),
     "Borderline": (ft.Colors.AMBER_900, ft.Colors.AMBER_50, ft.Icons.PRIORITY_HIGH_ROUNDED),
     "In range": (ft.Colors.GREEN_800, ft.Colors.GREEN_50, ft.Icons.CHECK_CIRCLE_OUTLINE_ROUNDED),
-    "Word result": (ft.Colors.TEAL_900, ft.Colors.TEAL_50, ft.Icons.TEXT_SNIPPET_OUTLINED),
+    "Word result": (ui.INK, ui.MINT, ft.Icons.TEXT_SNIPPET_OUTLINED),
     "Check range": (ft.Colors.ORANGE_900, ft.Colors.ORANGE_50, ft.Icons.HELP_OUTLINE_ROUNDED),
     "Check units": (ft.Colors.PURPLE_900, ft.Colors.PURPLE_50, ft.Icons.COMPARE_ARROWS_ROUNDED),
 }
@@ -77,32 +78,6 @@ def _status_badge(label: str, fg: str, bg: str, icon: ft.IconData) -> ft.Contain
             controls=[
                 ft.Icon(icon=icon, color=fg, size=15),
                 ft.Text(label, color=fg, weight=ft.FontWeight.BOLD, size=13),
-            ],
-        ),
-    )
-
-
-def _disclaimer_banner() -> ft.Container:
-    return ft.Container(
-        bgcolor=ft.Colors.AMBER_50,
-        border=ft.Border.all(1, ft.Colors.AMBER_700),
-        border_radius=10,
-        padding=ft.Padding.symmetric(horizontal=12, vertical=8),
-        margin=ft.Margin.only(left=12, right=12, top=8, bottom=4),
-        content=ft.Row(
-            spacing=8,
-            vertical_alignment=ft.CrossAxisAlignment.START,
-            controls=[
-                ft.Icon(icon=ft.Icons.INFO_OUTLINE_ROUNDED, color=ft.Colors.AMBER_900, size=20),
-                ft.Text(
-                    "Not medical advice — for understanding and organisation only. "
-                    "Do not enter personal details. Nothing is stored. "
-                    "Photos and scanned PDFs are sent via MedMate on Render to Google's Gemini API only after your consent.",
-                    color=ft.Colors.AMBER_900,
-                    size=13,
-                    weight=ft.FontWeight.W_500,
-                    expand=True,
-                ),
             ],
         ),
     )
@@ -243,7 +218,7 @@ def _lab_result_card(result: LabResult) -> ft.Container:
                     result.name,
                     size=17,
                     weight=ft.FontWeight.BOLD,
-                    color=ft.Colors.TEAL_900,
+                    color=ui.INK,
                     expand=True,
                 ),
                 _status_badge(display_status, fg, bg, icon),
@@ -270,27 +245,27 @@ def _lab_result_card(result: LabResult) -> ft.Container:
         ft.Column(
             spacing=2,
             controls=[
-                ft.Text("What it measures", size=13, weight=ft.FontWeight.BOLD, color=ft.Colors.TEAL_900),
+                ft.Text("What it measures", size=13, weight=ft.FontWeight.BOLD, color=ui.INK),
                 ft.Text(adv.what_it_measures, size=14, color=ft.Colors.BLUE_GREY_800),
             ],
         ),
         ft.Column(
             spacing=2,
             controls=[
-                ft.Text("What this may mean", size=13, weight=ft.FontWeight.BOLD, color=ft.Colors.TEAL_900),
+                ft.Text("What this may mean", size=13, weight=ft.FontWeight.BOLD, color=ui.INK),
                 ft.Text(adv.what_this_may_mean, size=14, color=ft.Colors.BLUE_GREY_800),
             ],
         ),
         ft.Container(
-            bgcolor=ft.Colors.TEAL_50,
+            bgcolor=ui.MINT,
             border_radius=8,
             padding=ft.Padding.all(10),
-            border=ft.Border.all(1, ft.Colors.TEAL_200),
+            border=ft.Border.all(1, ui.LINE),
             content=ft.Column(
                 spacing=2,
                 controls=[
-                    ft.Text("What you can do", size=13, weight=ft.FontWeight.BOLD, color=ft.Colors.TEAL_900),
-                    ft.Text(adv.what_you_can_do, size=14, color=ft.Colors.TEAL_900),
+                    ft.Text("What you can do", size=13, weight=ft.FontWeight.BOLD, color=ui.INK),
+                    ft.Text(adv.what_you_can_do, size=14, color=ui.INK),
                 ],
             ),
         ),
@@ -298,7 +273,7 @@ def _lab_result_card(result: LabResult) -> ft.Container:
 
     return ft.Container(
         bgcolor=ft.Colors.WHITE,
-        border=ft.Border.all(1, ft.Colors.TEAL_100),
+        border=ft.Border.all(1, ui.LINE),
         border_radius=12,
         padding=ft.Padding.all(14),
         content=ft.Column(spacing=8, controls=controls),
@@ -349,8 +324,8 @@ def _unreadable_card(lines: list[str]) -> ft.Container:
 def main(page: ft.Page) -> None:
     page.title = "MedMate"
     page.theme_mode = ft.ThemeMode.LIGHT
-    page.theme = ft.Theme(color_scheme_seed=ft.Colors.TEAL)
-    page.bgcolor = ft.Colors.GREY_50
+    page.theme = ft.Theme(color_scheme_seed=ui.PINE)
+    page.bgcolor = ui.PAPER
     page.padding = 0
 
     def notify(message: str, is_error: bool = False) -> None:
@@ -384,13 +359,14 @@ def main(page: ft.Page) -> None:
         page.update()
 
     report_input = ft.TextField(
-        label="Lab report lines (one test per line — editable)",
+        label="Lab report lines",
         hint_text="Hemoglobin 10.2 g/dL 12.0 - 15.5\nTotal Cholesterol 185 mg/dL < 200",
         multiline=True,
-        min_lines=5,
+        min_lines=4,
         max_lines=10,
         text_size=15,
-        border_color=ft.Colors.TEAL_400,
+        border_radius=14,
+        border_color="#90ABA5",
         focused_border_color=ft.Colors.TEAL_800,
         bgcolor=ft.Colors.WHITE,
         on_change=_on_report_text_change,
@@ -398,7 +374,7 @@ def main(page: ft.Page) -> None:
     report_confirm_cb = ft.Checkbox(
         label="I have checked these extracted lines against the original report",
         value=False,
-        active_color=ft.Colors.TEAL_700,
+        active_color=ui.PINE,
         visible=False,
     )
 
@@ -408,12 +384,10 @@ def main(page: ft.Page) -> None:
 
     report_confirm_cb.on_change = _on_report_confirm_change
 
-    analyze_button = ft.Button(
-        content="Analyze report",
-        icon=ft.Icons.ANALYTICS_OUTLINED,
-        bgcolor=ft.Colors.TEAL_700,
-        color=ft.Colors.WHITE,
-    )
+    analyze_button = ui.action("Analyze report", ft.Icons.ANALYTICS_OUTLINED, None)
+    analyze_button.style.bgcolor = {
+        ft.ControlState.DEFAULT: ui.PINE, ft.ControlState.DISABLED: "#647C78"
+    }
 
     scan_status_text = ft.Text("", size=13, color=ft.Colors.BLUE_GREY_800, visible=False)
     scan_progress = ft.ProgressRing(width=18, height=18, stroke_width=2, visible=False)
@@ -477,7 +451,7 @@ def main(page: ft.Page) -> None:
 
             return ft.Container(
                 bgcolor=ft.Colors.WHITE,
-                border=ft.Border.all(1, ft.Colors.TEAL_100),
+                border=ft.Border.all(1, ui.LINE),
                 border_radius=10,
                 padding=ft.Padding.all(10),
                 content=ft.Column(
@@ -527,7 +501,7 @@ def main(page: ft.Page) -> None:
                 f"Extracted tests ({len(extracted_rows)}) — check and edit before analyzing:",
                 size=14,
                 weight=ft.FontWeight.BOLD,
-                color=ft.Colors.TEAL_900,
+                color=ui.INK,
             ),
             *[_make_row_card(i) for i in range(len(extracted_rows))],
         ]
@@ -535,13 +509,13 @@ def main(page: ft.Page) -> None:
 
     def _set_scan_status(msg: str, is_error: bool = False) -> None:
         scan_status_text.value = msg
-        scan_status_text.color = ft.Colors.RED_800 if is_error else ft.Colors.TEAL_900
+        scan_status_text.color = ft.Colors.RED_800 if is_error else ui.INK
         scan_status_text.visible = bool(msg)
 
     gemini_consent_cb = ft.Checkbox(
         label="I agree to send this image/PDF via MedMate on Render to Google's Gemini API to read the text.",
         value=False,
-        active_color=ft.Colors.TEAL_700,
+        active_color=ui.PINE,
     )
 
     def _clear_selected_file() -> None:
@@ -743,7 +717,7 @@ def main(page: ft.Page) -> None:
         content="Extract text",
         icon=ft.Icons.DOCUMENT_SCANNER_OUTLINED,
         on_click=_on_extract_text,
-        bgcolor=ft.Colors.TEAL_700,
+        bgcolor=ui.PINE,
         color=ft.Colors.WHITE,
     )
 
@@ -763,7 +737,7 @@ def main(page: ft.Page) -> None:
         else:
             pages_note = f"{current.page_count} page(s)" if current.page_count else "PDF"
             visual = ft.Container(
-                bgcolor=ft.Colors.TEAL_50,
+                bgcolor=ui.MINT,
                 border_radius=8,
                 padding=ft.Padding.all(12),
                 content=ft.Row(
@@ -774,7 +748,7 @@ def main(page: ft.Page) -> None:
                             spacing=2,
                             expand=True,
                             controls=[
-                                ft.Text(current.name, size=14, weight=ft.FontWeight.BOLD, color=ft.Colors.TEAL_900),
+                                ft.Text(current.name, size=14, weight=ft.FontWeight.BOLD, color=ui.INK),
                                 ft.Text(f"{pages_note} • {current.size_label}", size=13, color=ft.Colors.BLUE_GREY_700),
                             ],
                         ),
@@ -795,7 +769,7 @@ def main(page: ft.Page) -> None:
                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 controls=[
-                    ft.Text("Selected report", size=14, weight=ft.FontWeight.BOLD, color=ft.Colors.TEAL_900),
+                    ft.Text("Selected report", size=14, weight=ft.FontWeight.BOLD, color=ui.INK),
                     ft.Text(f"{current.size_label}", size=12, color=ft.Colors.BLUE_GREY_600),
                 ],
             ),
@@ -878,7 +852,7 @@ def main(page: ft.Page) -> None:
         preview_host.controls = [
             ft.Container(
                 bgcolor=ft.Colors.WHITE,
-                border=ft.Border.all(1, ft.Colors.TEAL_200),
+                border=ft.Border.all(1, ui.LINE),
                 border_radius=12,
                 padding=ft.Padding.all(12),
                 content=ft.Column(spacing=10, controls=controls),
@@ -962,65 +936,21 @@ def main(page: ft.Page) -> None:
         _clear_selected_file()
 
     report_tab_view = ft.ListView(
-        expand=True,
-        padding=ft.Padding.all(14),
-        spacing=12,
+        expand=True, padding=ft.Padding.all(18), spacing=14,
         controls=[
-            ft.Text(
-                "Scan or upload a lab report, or type lines manually. "
-                "Results are checked only against the ranges printed on the report.",
-                size=15,
-                color=ft.Colors.BLUE_GREY_800,
-            ),
-            ft.Row(
-                wrap=True,
-                spacing=8,
-                run_spacing=8,
-                controls=[
-                    ft.Button(
-                        content="Take photo",
-                        icon=ft.Icons.PHOTO_CAMERA_OUTLINED,
-                        on_click=on_take_photo,
-                        bgcolor=ft.Colors.TEAL_700,
-                        color=ft.Colors.WHITE,
-                    ),
-                    ft.OutlinedButton(
-                        content="Upload report",
-                        icon=ft.Icons.UPLOAD_FILE_OUTLINED,
-                        on_click=on_upload_report,
-                    ),
-                ],
-            ),
-            ft.Text(
-                "Use Upload for an existing photo or PDF.",
-                size=12,
-                color=ft.Colors.BLUE_GREY_600,
-            ),
-            preview_host,
-            scan_status_text,
-            rows_editor_col,
-            report_input,
-            report_confirm_cb,
-            ft.Row(
-                wrap=True,
-                spacing=8,
-                run_spacing=8,
-                controls=[
-                    analyze_button,
-                    ft.OutlinedButton(
-                        content="Load sample",
-                        icon=ft.Icons.SCIENCE_OUTLINED,
-                        on_click=on_load_sample_report,
-                    ),
-                    ft.TextButton(
-                        content="Clear",
-                        on_click=on_clear_report,
-                    ),
-                ],
-            ),
-            report_summary,
-            _emergency_banner(),
-            report_results_col,
+            ui.intro(),
+            ui.note("Not medical advice. Leave out personal details."),
+            ui.action("Take photo", ft.Icons.PHOTO_CAMERA_OUTLINED, on_take_photo),
+            ui.action("Upload report", ft.Icons.UPLOAD_FILE_OUTLINED, on_upload_report,
+                      secondary=True),
+            ui.note("JPG, PNG or PDF up to 10 MB. Text PDFs stay on this device. "
+                    "Cloud scans require your consent.", ft.Icons.LOCK_OUTLINE),
+            preview_host, scan_status_text, rows_editor_col,
+            ft.Divider(height=12, color=ui.LINE),
+            ui.heading("Enter one test per line"),
+            report_input, report_confirm_cb, analyze_button,
+            ui.tools(on_load_sample_report, on_clear_report),
+            report_summary, _emergency_banner(), report_results_col,
         ],
     )
 
@@ -1030,13 +960,14 @@ def main(page: ft.Page) -> None:
     med_entries: list[MedicineEntry] = []
 
     meds_input = ft.TextField(
-        label="Paste medicines (one medicine per line)",
+        label="One medicine per line",
         hint_text="Tab Metformin 500 mg 1-0-1 after food x 30 days\nTab Paracetamol 500 mg SOS",
         multiline=True,
-        min_lines=5,
+        min_lines=4,
         max_lines=10,
         text_size=15,
-        border_color=ft.Colors.TEAL_400,
+        border_radius=14,
+        border_color="#90ABA5",
         focused_border_color=ft.Colors.TEAL_800,
         bgcolor=ft.Colors.WHITE,
     )
@@ -1085,7 +1016,7 @@ def main(page: ft.Page) -> None:
         content="Export calendar (.ics)",
         icon=ft.Icons.CALENDAR_MONTH_OUTLINED,
         on_click=on_export_ics,
-        bgcolor=ft.Colors.TEAL_700,
+        bgcolor=ui.PINE,
         color=ft.Colors.WHITE,
         disabled=True,
     )
@@ -1098,16 +1029,14 @@ def main(page: ft.Page) -> None:
         if total_items == 0:
             schedule_col.controls = [
                 ft.Container(
-                    bgcolor=ft.Colors.TEAL_50,
-                    border=ft.Border.all(1, ft.Colors.TEAL_200),
+                    bgcolor=ui.MINT,
+                    border=ft.Border.all(1, ui.LINE),
                     border_radius=10,
                     padding=ft.Padding.all(12),
                     content=ft.Text(
-                        "No verified reminders yet. Edit any entry if needed, select its "
-                        "times, and tick 'I have checked this against the prescription' "
-                        "to see it in your schedule.",
+                        "Verified medicines will appear here once you select their times.",
                         size=14,
-                        color=ft.Colors.TEAL_900,
+                        color=ui.INK,
                     ),
                 )
             ]
@@ -1133,12 +1062,12 @@ def main(page: ft.Page) -> None:
                         spacing=8,
                         vertical_alignment=ft.CrossAxisAlignment.START,
                         controls=[
-                            ft.Icon(icon=ft.Icons.MEDICATION_OUTLINED, color=ft.Colors.TEAL_700, size=20),
+                            ft.Icon(icon=ft.Icons.MEDICATION_OUTLINED, color=ui.PINE, size=20),
                             ft.Column(
                                 spacing=2,
                                 expand=True,
                                 controls=[
-                                    ft.Text(item.name, size=15, weight=ft.FontWeight.BOLD, color=ft.Colors.TEAL_900),
+                                    ft.Text(item.name, size=15, weight=ft.FontWeight.BOLD, color=ui.INK),
                                     ft.Text(" • ".join(details) if details else "Check dose", size=14, color=ft.Colors.BLUE_GREY_800),
                                 ],
                             ),
@@ -1148,7 +1077,7 @@ def main(page: ft.Page) -> None:
             buckets.append(
                 ft.Container(
                     bgcolor=ft.Colors.WHITE,
-                    border=ft.Border.all(1, ft.Colors.TEAL_200),
+                    border=ft.Border.all(1, ui.LINE),
                     border_radius=12,
                     padding=ft.Padding.all(12),
                     content=ft.Column(
@@ -1181,7 +1110,7 @@ def main(page: ft.Page) -> None:
         verify_cb = ft.Checkbox(
             label="I have checked this against the prescription",
             value=entry.verified,
-            active_color=ft.Colors.TEAL_700,
+            active_color=ui.PINE,
         )
 
         def sync_badge_and_schedule() -> None:
@@ -1269,7 +1198,7 @@ def main(page: ft.Page) -> None:
                 ft.Checkbox(
                     label=slot,
                     value=slot in entry.time_slots,
-                    active_color=ft.Colors.TEAL_700,
+                    active_color=ui.PINE,
                     on_change=make_slot_handler(slot),
                 )
             )
@@ -1327,14 +1256,14 @@ def main(page: ft.Page) -> None:
                     color=ft.Colors.BLUE_GREY_800,
                 ),
                 ft.Row(wrap=True, spacing=4, run_spacing=0, controls=slot_checkboxes),
-                ft.Divider(height=1, color=ft.Colors.TEAL_100),
+                ft.Divider(height=1, color=ui.LINE),
                 verify_cb,
             ]
         )
 
         return ft.Container(
             bgcolor=ft.Colors.WHITE,
-            border=ft.Border.all(1, ft.Colors.TEAL_100),
+            border=ft.Border.all(1, ui.LINE),
             border_radius=12,
             padding=ft.Padding.all(14),
             content=ft.Column(spacing=8, controls=card_controls),
@@ -1344,7 +1273,7 @@ def main(page: ft.Page) -> None:
         if not med_entries:
             meds_cards_col.controls = [
                 ft.Text(
-                    "No medicines parsed yet. Paste lines above or tap Load sample.",
+                    "Enter a prescription or load a sample to review each medicine.",
                     size=15,
                     color=ft.Colors.BLUE_GREY_600,
                 )
@@ -1371,137 +1300,70 @@ def main(page: ft.Page) -> None:
         render_meds()
 
     meds_tab_view = ft.ListView(
-        expand=True,
-        padding=ft.Padding.all(14),
-        spacing=12,
+        expand=True, padding=ft.Padding.all(18), spacing=14,
         controls=[
-            ft.Text(
-                "Review every medicine against your prescription before building a schedule.",
-                size=15,
-                color=ft.Colors.BLUE_GREY_800,
-            ),
+            ui.intro(medicines=True),
+            ui.note("For organisation only. Leave out personal details."),
+            ui.heading("Prescription"),
             meds_input,
-            ft.Row(
-                wrap=True,
-                spacing=8,
-                run_spacing=8,
-                controls=[
-                    ft.Button(
-                        content="Parse medicines",
-                        icon=ft.Icons.PLAYLIST_ADD_CHECK_ROUNDED,
-                        on_click=on_parse_meds,
-                        bgcolor=ft.Colors.TEAL_700,
-                        color=ft.Colors.WHITE,
-                    ),
-                    ft.OutlinedButton(
-                        content="Load sample",
-                        icon=ft.Icons.MEDICATION_OUTLINED,
-                        on_click=on_load_sample_meds,
-                    ),
-                    ft.TextButton(
-                        content="Clear",
-                        on_click=on_clear_meds,
-                    ),
-                ],
-            ),
-            ft.Text(
-                "Entries to verify",
-                size=17,
-                weight=ft.FontWeight.BOLD,
-                color=ft.Colors.TEAL_900,
-            ),
-            meds_cards_col,
-            ft.Divider(height=16, color=ft.Colors.TEAL_200),
-            ft.Row(
-                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                wrap=True,
-                spacing=8,
-                controls=[
-                    ft.Text(
-                        "Schedule by time of day",
-                        size=17,
-                        weight=ft.FontWeight.BOLD,
-                        color=ft.Colors.TEAL_900,
-                    ),
-                    export_button,
-                ],
-            ),
-            schedule_col,
+            ui.action("Review medicines", ft.Icons.PLAYLIST_ADD_CHECK_ROUNDED, on_parse_meds),
+            ui.tools(on_load_sample_meds, on_clear_meds),
+            ui.heading("Entries to verify"), meds_cards_col,
+            ft.Divider(height=12, color=ui.LINE),
+            ui.heading("Daily schedule"), schedule_col, export_button,
         ],
     )
 
-    # ------------------------------------------------------------------
-    # APP SHELL: Header + Disclaimer + Two Tabs
-    # ------------------------------------------------------------------
+    def show_privacy(_):
+        page.show_dialog(ft.AlertDialog(
+            title=ui.heading("Privacy and safety"),
+            content=ft.Text(
+                "MedMate does not provide medical advice. Check results and medicines "
+                "against the originals. Leave out personal details.\n\n"
+                "Text PDFs are read locally. With your consent, photos and scanned "
+                "PDFs go through MedMate on Render to Google Gemini for transcription. "
+                "MedMate does not save reports. Exported reminders stay in your calendar."
+            ),
+            actions=[ft.TextButton("Close", on_click=lambda _: page.pop_dialog())],
+        ))
+
     header = ft.Container(
-        bgcolor=ft.Colors.TEAL_700,
-        padding=ft.Padding.symmetric(horizontal=16, vertical=12),
-        content=ft.Row(
-            spacing=10,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            controls=[
-                ft.Icon(icon=ft.Icons.LOCAL_HOSPITAL_OUTLINED, color=ft.Colors.WHITE, size=28),
-                ft.Column(
-                    spacing=0,
-                    expand=True,
-                    controls=[
-                        ft.Text("MedMate", color=ft.Colors.WHITE, size=22, weight=ft.FontWeight.BOLD),
-                        ft.Text(
-                            "Lab report & medicine organiser",
-                            color=ft.Colors.TEAL_100,
-                            size=13,
-                        ),
-                    ],
-                ),
-            ],
-        ),
+        padding=ft.Padding.only(left=18, right=10, top=5, bottom=4),
+        content=ft.Row(spacing=9, controls=[
+            ft.Container(width=34, height=34, border_radius=10, bgcolor=ui.PINE,
+                         content=ft.Icon(ft.Icons.ADD_ROUNDED, size=29, color=ft.Colors.WHITE)),
+            ft.Text("MedMate", size=21, weight=ft.FontWeight.BOLD, color=ui.INK, expand=True),
+            ft.IconButton(icon=ft.Icons.SHIELD_OUTLINED, icon_color=ui.PINE,
+                          tooltip="Privacy and safety", on_click=show_privacy),
+        ]),
     )
 
     tabs = ft.Tabs(
-        length=2,
-        selected_index=0,
-        expand=True,
-        content=ft.Column(
-            expand=True,
-            spacing=0,
-            controls=[
-                ft.Container(
-                    bgcolor=ft.Colors.WHITE,
-                    content=ft.TabBar(
-                        indicator_color=ft.Colors.TEAL_700,
-                        label_color=ft.Colors.TEAL_800,
-                        unselected_label_color=ft.Colors.BLUE_GREY_600,
-                        tabs=[
-                            ft.Tab(label="My report", icon=ft.Icons.DESCRIPTION_OUTLINED),
-                            ft.Tab(label="My medicines", icon=ft.Icons.MEDICATION_OUTLINED),
-                        ],
-                    ),
-                ),
-                ft.TabBarView(
-                    expand=True,
-                    controls=[report_tab_view, meds_tab_view],
-                ),
-            ],
-        ),
-    )
-
-    render_schedule()
-
-    page.add(
-        ft.SafeArea(
-            expand=True,
-            content=ft.Column(
-                expand=True,
-                spacing=0,
-                controls=[
-                    header,
-                    _disclaimer_banner(),
-                    tabs,
+        length=2, selected_index=0, expand=True, animation_duration=180,
+        content=ft.Column(expand=True, spacing=0, controls=[
+            ft.TabBarView(expand=True, controls=[report_tab_view, meds_tab_view]),
+            ft.Divider(height=1, color=ui.LINE),
+            ft.TabBar(
+                indicator_color=ui.PINE, label_color=ui.PINE, divider_height=0,
+                unselected_label_color=ui.MUTED,
+                tabs=[
+                    ft.Tab(label="My report", icon=ft.Icons.DESCRIPTION_OUTLINED),
+                    ft.Tab(label="My medicines", icon=ft.Icons.MEDICATION_OUTLINED),
                 ],
             ),
-        )
+        ]),
     )
+
+    render_meds()
+    page.add(ft.SafeArea(
+        expand=True,
+        content=ft.Row(alignment=ft.MainAxisAlignment.CENTER, controls=[
+            ft.Container(
+                width=680, expand=True, expand_loose=True,
+                content=ft.Column(spacing=0, controls=[header, tabs]),
+            ),
+        ]),
+    ))
 
 
 if __name__ == "__main__":
