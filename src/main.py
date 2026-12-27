@@ -12,7 +12,16 @@ from pathlib import Path
 
 import flet as ft
 
-from labs import SAMPLE_LAB_REPORT, LabReport, LabResult, parse_lab_report
+from advice import EMERGENCY_NOTICE, get_result_advice
+from labs import (
+    SAMPLE_LAB_REPORT,
+    LabReport,
+    LabResult,
+    RangeBand,
+    StructuredLabRow,
+    evaluate_rows,
+    parse_lab_report,
+)
 from meds import (
     ALL_TIME_SLOTS,
     DEFAULT_SLOT_TIMES,
@@ -30,6 +39,7 @@ from scanner import (
     extract_report_text,
     extract_text_from_pdf,
     load_gemini_api_key,
+    log_step,
     validate_and_load_file,
 )
 
@@ -45,6 +55,7 @@ FOOD_OPTIONS = [
 _STATUS_STYLE: dict[str, tuple[str, str, ft.IconData]] = {
     "Low": (ft.Colors.BLUE_800, ft.Colors.BLUE_50, ft.Icons.ARROW_DOWNWARD_ROUNDED),
     "High": (ft.Colors.RED_800, ft.Colors.RED_50, ft.Icons.ARROW_UPWARD_ROUNDED),
+    "Borderline": (ft.Colors.AMBER_900, ft.Colors.AMBER_50, ft.Icons.PRIORITY_HIGH_ROUNDED),
     "In range": (ft.Colors.GREEN_800, ft.Colors.GREEN_50, ft.Icons.CHECK_CIRCLE_OUTLINE_ROUNDED),
     "Word result": (ft.Colors.TEAL_900, ft.Colors.TEAL_50, ft.Icons.TEXT_SNIPPET_OUTLINED),
     "Check range": (ft.Colors.ORANGE_900, ft.Colors.ORANGE_50, ft.Icons.HELP_OUTLINE_ROUNDED),
@@ -109,9 +120,115 @@ def _summary_chip(label: str, count: int, fg: str, bg: str) -> ft.Container:
     )
 
 
+def _emergency_banner() -> ft.Container:
+    return ft.Container(
+        bgcolor=ft.Colors.RED_50,
+        border=ft.Border.all(1, ft.Colors.RED_700),
+        border_radius=10,
+        padding=ft.Padding.symmetric(horizontal=12, vertical=8),
+        content=ft.Row(
+            spacing=8,
+            vertical_alignment=ft.CrossAxisAlignment.START,
+            controls=[
+                ft.Icon(icon=ft.Icons.EMERGENCY_OUTLINED, color=ft.Colors.RED_900, size=20),
+                ft.Text(
+                    EMERGENCY_NOTICE,
+                    color=ft.Colors.RED_900,
+                    size=13,
+                    weight=ft.FontWeight.W_600,
+                    expand=True,
+                ),
+            ],
+        ),
+    )
+
+
+def _summary_group(title: str, names: list[str], fg: str, bg: str) -> ft.Container:
+    return ft.Container(
+        bgcolor=bg,
+        border=ft.Border.all(1, fg),
+        border_radius=10,
+        padding=ft.Padding.symmetric(horizontal=12, vertical=8),
+        content=ft.Column(
+            spacing=4,
+            controls=[
+                ft.Text(f"{title} ({len(names)})", color=fg, size=14, weight=ft.FontWeight.BOLD),
+                ft.Text(
+                    ", ".join(names),
+                    color=ft.Colors.BLUE_GREY_900,
+                    size=13,
+                ),
+            ],
+        ),
+    )
+
+
+def _build_report_summary(report: LabReport) -> ft.Control:
+    high_names = [r.name for r in report.results if r.status == "High"]
+    borderline_names = [r.name for r in report.results if r.status == "Borderline"]
+    low_names = [r.name for r in report.results if r.status == "Low"]
+    normal_names = [r.name for r in report.results if r.status == "In range"]
+    check_names = [
+        f"{r.name} ({r.status_reason})" if r.status_reason else r.name
+        for r in report.results
+        if r.status not in ("High", "Borderline", "Low", "In range")
+    ]
+    check_names.extend(f"Unreadable: {line}" for line in report.unreadable)
+
+    groups: list[ft.Control] = []
+    if high_names:
+        groups.append(_summary_group("High", high_names, ft.Colors.RED_800, ft.Colors.RED_50))
+    if borderline_names:
+        groups.append(
+            _summary_group("Borderline", borderline_names, ft.Colors.AMBER_900, ft.Colors.AMBER_50)
+        )
+    if low_names:
+        groups.append(_summary_group("Low", low_names, ft.Colors.BLUE_800, ft.Colors.BLUE_50))
+    if normal_names:
+        groups.append(
+            _summary_group(
+                "Normal (within range)",
+                normal_names,
+                ft.Colors.GREEN_800,
+                ft.Colors.GREEN_50,
+            )
+        )
+    if check_names:
+        groups.append(
+            _summary_group(
+                "Could not check",
+                check_names,
+                ft.Colors.ORANGE_900,
+                ft.Colors.ORANGE_50,
+            )
+        )
+
+    if not groups:
+        return ft.Container()
+    return ft.Column(spacing=8, controls=groups)
+
+
 def _lab_result_card(result: LabResult) -> ft.Container:
     fg, bg, icon = _STATUS_STYLE[result.status]
     value_str = f"{result.value_text} {result.unit}".strip()
+    display_status = "Normal (within range)" if result.status == "In range" else result.status
+    adv = get_result_advice(result.name, result.status)
+    return ft.Card(
+        content=ft.Container(
+            padding=12,
+            content=ft.Column(
+                tight=True,
+                spacing=6,
+                controls=[
+                    ft.Text(f"{result.name}: {value_str}", weight=ft.FontWeight.BOLD),
+                    ft.Text(f"Status: {display_status}"),
+                    ft.Text(f"What it measures: {adv.what_it_measures}"),
+                    ft.Text(f"What it may mean: {adv.what_this_may_mean}"),
+                    ft.Text(f"What you can do: {adv.what_you_can_do}"),
+                ],
+            ),
+        )
+    )
 
     controls: list[ft.Control] = [
         ft.Row(
@@ -127,7 +244,7 @@ def _lab_result_card(result: LabResult) -> ft.Container:
                     color=ft.Colors.TEAL_900,
                     expand=True,
                 ),
-                _status_badge(result.status, fg, bg, icon),
+                _status_badge(display_status, fg, bg, icon),
             ],
         ),
         ft.Text(
@@ -136,38 +253,46 @@ def _lab_result_card(result: LabResult) -> ft.Container:
             weight=ft.FontWeight.W_500,
             color=ft.Colors.BLUE_GREY_900,
         ),
-        ft.Text(
-            result.explanation,
-            size=14,
-            color=ft.Colors.BLUE_GREY_800,
+        *(
+            [
+                ft.Text(
+                    f"Reason: {result.status_reason}",
+                    size=13,
+                    color=ft.Colors.ORANGE_900,
+                    italic=True,
+                )
+            ]
+            if result.status_reason and result.status not in ("High", "Low", "In range")
+            else []
+        ),
+        ft.Column(
+            spacing=2,
+            controls=[
+                ft.Text("What it measures", size=13, weight=ft.FontWeight.BOLD, color=ft.Colors.TEAL_900),
+                ft.Text(adv.what_it_measures, size=14, color=ft.Colors.BLUE_GREY_800),
+            ],
+        ),
+        ft.Column(
+            spacing=2,
+            controls=[
+                ft.Text("What this may mean", size=13, weight=ft.FontWeight.BOLD, color=ft.Colors.TEAL_900),
+                ft.Text(adv.what_this_may_mean, size=14, color=ft.Colors.BLUE_GREY_800),
+            ],
+        ),
+        ft.Container(
+            bgcolor=ft.Colors.TEAL_50,
+            border_radius=8,
+            padding=ft.Padding.all(10),
+            border=ft.Border.all(1, ft.Colors.TEAL_200),
+            content=ft.Column(
+                spacing=2,
+                controls=[
+                    ft.Text("What you can do", size=13, weight=ft.FontWeight.BOLD, color=ft.Colors.TEAL_900),
+                    ft.Text(adv.what_you_can_do, size=14, color=ft.Colors.TEAL_900),
+                ],
+            ),
         ),
     ]
-
-    if result.doctor_question:
-        controls.append(
-            ft.Container(
-                bgcolor=ft.Colors.TEAL_50,
-                border_radius=8,
-                padding=ft.Padding.all(10),
-                border=ft.Border.all(1, ft.Colors.TEAL_200),
-                content=ft.Column(
-                    spacing=4,
-                    controls=[
-                        ft.Text(
-                            "Question to ask a doctor",
-                            size=13,
-                            weight=ft.FontWeight.BOLD,
-                            color=ft.Colors.TEAL_900,
-                        ),
-                        ft.Text(
-                            result.doctor_question,
-                            size=14,
-                            color=ft.Colors.TEAL_900,
-                        ),
-                    ],
-                ),
-            )
-        )
 
     return ft.Container(
         bgcolor=ft.Colors.WHITE,
@@ -226,9 +351,6 @@ def main(page: ft.Page) -> None:
     page.bgcolor = ft.Colors.GREY_50
     page.padding = 0
 
-    file_picker = ft.FilePicker()
-    page.services.append(file_picker)
-
     def notify(message: str, is_error: bool = False) -> None:
         page.show_dialog(
             ft.SnackBar(
@@ -241,6 +363,8 @@ def main(page: ft.Page) -> None:
     # SCREEN 1: My report (scanning + manual entry + confirmation gate)
     # ------------------------------------------------------------------
     selected_file: list[SelectedReportFile | None] = [None]
+    extracted_rows: list[StructuredLabRow] = []
+    extracted_unreadable: list[str] = []
     requires_confirm: list[bool] = [False]
     last_source_is_photo: list[bool] = [False]
 
@@ -248,6 +372,10 @@ def main(page: ft.Page) -> None:
         analyze_button.disabled = requires_confirm[0] and not bool(report_confirm_cb.value)
 
     def _on_report_text_change(_: ft.ControlEvent) -> None:
+        # Switching to manual text edit clears structured override
+        extracted_rows.clear()
+        extracted_unreadable.clear()
+        rows_editor_col.visible = False
         if requires_confirm[0] and report_confirm_cb.value:
             report_confirm_cb.value = False
         _sync_analyze_button()
@@ -288,6 +416,120 @@ def main(page: ft.Page) -> None:
     scan_status_text = ft.Text("", size=13, color=ft.Colors.BLUE_GREY_800, visible=False)
     scan_progress = ft.ProgressRing(width=18, height=18, stroke_width=2, visible=False)
     preview_host = ft.Column(spacing=8, visible=False)
+    rows_editor_col = ft.Column(spacing=8, visible=False)
+
+    def _render_rows_editor() -> None:
+        if not extracted_rows:
+            rows_editor_col.controls = []
+            rows_editor_col.visible = False
+            return
+
+        def _make_row_card(idx: int) -> ft.Container:
+            row = extracted_rows[idx]
+            bands_str = (
+                " | ".join(f"{b.label} {b.limits}".strip() for b in row.range_bands)
+                if row.range_bands
+                else row.reference_range
+            )
+
+            def _update_row(
+                *,
+                name: str | None = None,
+                value: str | None = None,
+                unit: str | None = None,
+                range_or_bands: str | None = None,
+            ) -> None:
+                cur = extracted_rows[idx]
+                new_ref = cur.reference_range
+                new_bands = cur.range_bands
+                if range_or_bands is not None:
+                    text = range_or_bands.strip()
+                    if "|" in text:
+                        parsed_bands: list[RangeBand] = []
+                        for part in text.split("|"):
+                            p = part.strip()
+                            if not p:
+                                continue
+                            # Split trailing limit token
+                            tokens = p.rsplit(" ", 1)
+                            if len(tokens) == 2:
+                                parsed_bands.append(RangeBand(label=tokens[0].strip(), limits=tokens[1].strip()))
+                            else:
+                                parsed_bands.append(RangeBand(label=p, limits=""))
+                        new_bands = tuple(parsed_bands)
+                        new_ref = ""
+                    else:
+                        new_bands = ()
+                        new_ref = text
+                extracted_rows[idx] = StructuredLabRow(
+                    name=cur.name if name is None else name.strip(),
+                    value=cur.value if value is None else value.strip(),
+                    unit=cur.unit if unit is None else unit.strip(),
+                    reference_range=new_ref,
+                    range_bands=new_bands,
+                )
+                if requires_confirm[0] and report_confirm_cb.value:
+                    report_confirm_cb.value = False
+                _sync_analyze_button()
+                page.update()
+
+            return ft.Container(
+                bgcolor=ft.Colors.WHITE,
+                border=ft.Border.all(1, ft.Colors.TEAL_100),
+                border_radius=10,
+                padding=ft.Padding.all(10),
+                content=ft.Column(
+                    spacing=6,
+                    controls=[
+                        ft.TextField(
+                            label=f"Test #{idx + 1} name",
+                            value=row.name,
+                            text_size=14,
+                            dense=True,
+                            on_change=lambda e: _update_row(name=e.control.value or ""),
+                        ),
+                        ft.Row(
+                            spacing=6,
+                            controls=[
+                                ft.TextField(
+                                    label="Value",
+                                    value=row.value,
+                                    text_size=14,
+                                    dense=True,
+                                    expand=True,
+                                    on_change=lambda e: _update_row(value=e.control.value or ""),
+                                ),
+                                ft.TextField(
+                                    label="Unit",
+                                    value=row.unit,
+                                    text_size=14,
+                                    dense=True,
+                                    width=110,
+                                    on_change=lambda e: _update_row(unit=e.control.value or ""),
+                                ),
+                            ],
+                        ),
+                        ft.TextField(
+                            label="Reference range or bands (separate bands with |)",
+                            value=bands_str,
+                            text_size=13,
+                            dense=True,
+                            on_change=lambda e: _update_row(range_or_bands=e.control.value or ""),
+                        ),
+                    ],
+                ),
+            )
+
+        rows_editor_col.controls = [
+            ft.Text(
+                f"Extracted tests ({len(extracted_rows)}) — check and edit before analyzing:",
+                size=14,
+                weight=ft.FontWeight.BOLD,
+                color=ft.Colors.TEAL_900,
+            ),
+            *[_make_row_card(i) for i in range(len(extracted_rows))],
+        ]
+        rows_editor_col.visible = True
 
     def _set_scan_status(msg: str, is_error: bool = False) -> None:
         scan_status_text.value = msg
@@ -310,23 +552,16 @@ def main(page: ft.Page) -> None:
 
     async def _pick_report_file(is_photo: bool) -> None:
         last_source_is_photo[0] = is_photo
+        scan_progress.visible = True
+        _set_scan_status("Opening photo picker..." if is_photo else "Opening file picker...")
+        page.update()
+        log_step(f"Picker opened: mode={'photo' if is_photo else 'upload'}")
         try:
-            if is_photo:
-                files = await file_picker.pick_files(
-                    dialog_title="Select a report photo (take one with your Camera app first)",
-                    file_type=ft.FilePickerFileType.IMAGE,
-                    allow_multiple=False,
-                    with_data=True,
-                )
-            else:
-                files = await file_picker.pick_files(
-                    dialog_title="Upload lab report (JPG, PNG, or PDF)",
-                    file_type=ft.FilePickerFileType.CUSTOM,
-                    allowed_extensions=["jpg", "jpeg", "png", "pdf"],
-                    allow_multiple=False,
-                    with_data=True,
-                )
+            files = await ft.FilePicker().pick_files(with_data=True)
+            print("PICKER RETURNED:", len(files), flush=True)
         except PermissionError:
+            log_step("Picker permission denied")
+            scan_progress.visible = False
             _set_scan_status(
                 "Permission denied while opening your photos/files. "
                 "Allow access in your phone settings, or type the lines manually.",
@@ -335,6 +570,8 @@ def main(page: ft.Page) -> None:
             page.update()
             return
         except Exception as exc:
+            log_step(f"Picker error: {type(exc).__name__}")
+            scan_progress.visible = False
             _set_scan_status(
                 f"Could not open the picker ({exc}). You can type the report lines manually.",
                 is_error=True,
@@ -343,36 +580,38 @@ def main(page: ft.Page) -> None:
             return
 
         if not files:
+            log_step("Picker cancelled (no file selected)")
+            scan_progress.visible = False
+            _set_scan_status("")
+            page.update()
             return
 
         picked = files[0]
+        log_step(f"File selected: name={picked.name}, reported_size={picked.size}")
         raw_bytes: bytes | None = picked.bytes
-        if not raw_bytes and picked.path:
-            try:
-                raw_bytes = Path(picked.path).read_bytes()
-            except PermissionError:
-                _set_scan_status(
-                    "No permission to read that file. Check app permissions or type manually.",
-                    is_error=True,
-                )
-                page.update()
-                return
-            except OSError as exc:
-                _set_scan_status(
-                    f"Could not read the selected file ({exc}). Try again or type manually.",
-                    is_error=True,
-                )
-                page.update()
-                return
+        if not raw_bytes:
+            log_step("Bytes received: 0 (files[0].bytes was empty)")
+            scan_progress.visible = False
+            _set_scan_status(
+                "Could not read the selected file's data from your phone. "
+                "Please try selecting it again, or type the report lines manually.",
+                is_error=True,
+            )
+            page.update()
+            return
+
+        log_step(f"Bytes received from picker: {len(raw_bytes)} bytes")
 
         try:
             loaded = validate_and_load_file(picked.name, raw_bytes)
         except ScanError as exc:
+            scan_progress.visible = False
             _set_scan_status(str(exc), is_error=True)
             notify(str(exc), is_error=True)
             page.update()
             return
 
+        scan_progress.visible = False
         selected_file[0] = loaded
         gemini_consent_cb.value = False
         _set_scan_status(
@@ -388,6 +627,7 @@ def main(page: ft.Page) -> None:
         if current is None:
             _set_scan_status("Please select a photo or PDF first.", is_error=True)
             page.update()
+            print("SCREEN UPDATED", flush=True)
             return
 
         scan_progress.visible = True
@@ -421,6 +661,11 @@ def main(page: ft.Page) -> None:
         extract_button.disabled = False
 
         report_input.value = result.text
+        extracted_rows.clear()
+        extracted_rows.extend(result.rows)
+        extracted_unreadable.clear()
+        extracted_unreadable.extend(result.unreadable)
+        _render_rows_editor()
         requires_confirm[0] = True
         report_confirm_cb.visible = True
         report_confirm_cb.value = False
@@ -438,6 +683,14 @@ def main(page: ft.Page) -> None:
             )
         page.update()
 
+    async def on_take_photo(_: ft.ControlEvent) -> None:
+        await _pick_report_file(True)
+
+    async def on_upload_report(_: ft.ControlEvent) -> None:
+        await _pick_report_file(False)
+
+    async def on_retake_report(_: ft.ControlEvent) -> None:
+        await _pick_report_file(last_source_is_photo[0])
     extract_button = ft.Button(
         content="Extract text",
         icon=ft.Icons.DOCUMENT_SCANNER_OUTLINED,
@@ -455,18 +708,7 @@ def main(page: ft.Page) -> None:
 
         visual: ft.Control
         if current.is_image:
-            visual = ft.Container(
-                bgcolor=ft.Colors.GREY_100,
-                border_radius=8,
-                alignment=ft.Alignment.CENTER,
-                padding=ft.Padding.all(6),
-                content=ft.Image(
-                    src=current.data,
-                    height=200,
-                    fit=ft.BoxFit.CONTAIN,
-                    border_radius=6,
-                ),
-            )
+            visual = ft.Text(f"Selected: {current.name}")
         else:
             pages_note = f"{current.page_count} page(s)" if current.page_count else "PDF"
             visual = ft.Container(
@@ -514,7 +756,7 @@ def main(page: ft.Page) -> None:
                     ft.OutlinedButton(
                         content="Retake / replace",
                         icon=ft.Icons.REFRESH_ROUNDED,
-                        on_click=lambda _: page.run_task(_pick_report_file, last_source_is_photo[0]),
+                        on_click=on_retake_report,
                     ),
                     ft.TextButton(
                         content="Remove",
@@ -592,30 +834,20 @@ def main(page: ft.Page) -> None:
         ]
         preview_host.visible = True
 
-    report_summary = ft.Row(wrap=True, spacing=8, run_spacing=8)
+    report_summary = ft.Column(spacing=8)
     report_results_col = ft.Column(spacing=10)
 
     def render_report(report: LabReport) -> None:
-        low_count = sum(1 for r in report.results if r.status == "Low")
-        high_count = sum(1 for r in report.results if r.status == "High")
-        ok_count = sum(1 for r in report.results if r.status == "In range")
-        review_count = sum(
-            1 for r in report.results if r.status in ("Word result", "Check range", "Check units")
-        )
+        report_summary.controls = [_build_report_summary(report)]
 
-        chips = [
-            _summary_chip("In range", ok_count, ft.Colors.GREEN_800, ft.Colors.GREEN_50),
-            _summary_chip("Low", low_count, ft.Colors.BLUE_800, ft.Colors.BLUE_50),
-            _summary_chip("High", high_count, ft.Colors.RED_800, ft.Colors.RED_50),
-        ]
-        if review_count:
-            chips.append(_summary_chip("Check", review_count, ft.Colors.ORANGE_900, ft.Colors.ORANGE_50))
-        chips.append(
-            _summary_chip("Unreadable", len(report.unreadable), ft.Colors.ORANGE_900, ft.Colors.ORANGE_50)
+        ordered_results = (
+            [r for r in report.results if r.status == "High"]
+            + [r for r in report.results if r.status == "Borderline"]
+            + [r for r in report.results if r.status == "Low"]
+            + [r for r in report.results if r.status == "In range"]
+            + [r for r in report.results if r.status not in ("High", "Borderline", "Low", "In range")]
         )
-        report_summary.controls = chips
-
-        cards: list[ft.Control] = [_lab_result_card(r) for r in report.results]
+        cards: list[ft.Control] = [_lab_result_card(r) for r in ordered_results]
         if report.unreadable:
             cards.append(_unreadable_card(report.unreadable))
         if not cards:
@@ -628,6 +860,9 @@ def main(page: ft.Page) -> None:
             )
         report_results_col.controls = cards
         page.update()
+        log_step(
+            f"Screen updated: results={len(report.results)}, unreadable={len(report.unreadable)}"
+        )
 
     def on_analyze_report(_: ft.ControlEvent) -> None:
         if requires_confirm[0] and not report_confirm_cb.value:
@@ -636,11 +871,24 @@ def main(page: ft.Page) -> None:
                 is_error=True,
             )
             return
-        render_report(parse_lab_report(report_input.value or ""))
+        if extracted_rows:
+            evaluated = evaluate_rows(extracted_rows)
+            render_report(
+                LabReport(
+                    results=evaluated.results,
+                    unreadable=list(extracted_unreadable),
+                    rows=evaluated.rows,
+                )
+            )
+        else:
+            render_report(parse_lab_report(report_input.value or ""))
 
     analyze_button.on_click = on_analyze_report
 
     def on_load_sample_report(_: ft.ControlEvent) -> None:
+        extracted_rows.clear()
+        extracted_unreadable.clear()
+        _render_rows_editor()
         requires_confirm[0] = False
         report_confirm_cb.visible = False
         report_confirm_cb.value = False
@@ -650,6 +898,9 @@ def main(page: ft.Page) -> None:
 
     def on_clear_report(_: ft.ControlEvent) -> None:
         report_input.value = ""
+        extracted_rows.clear()
+        extracted_unreadable.clear()
+        _render_rows_editor()
         requires_confirm[0] = False
         report_confirm_cb.visible = False
         report_confirm_cb.value = False
@@ -677,14 +928,14 @@ def main(page: ft.Page) -> None:
                     ft.Button(
                         content="Take photo",
                         icon=ft.Icons.PHOTO_CAMERA_OUTLINED,
-                        on_click=lambda _: page.run_task(_pick_report_file, True),
+                        on_click=on_take_photo,
                         bgcolor=ft.Colors.TEAL_700,
                         color=ft.Colors.WHITE,
                     ),
                     ft.OutlinedButton(
                         content="Upload report",
                         icon=ft.Icons.UPLOAD_FILE_OUTLINED,
-                        on_click=lambda _: page.run_task(_pick_report_file, False),
+                        on_click=on_upload_report,
                     ),
                 ],
             ),
@@ -696,6 +947,7 @@ def main(page: ft.Page) -> None:
             ),
             preview_host,
             scan_status_text,
+            rows_editor_col,
             report_input,
             report_confirm_cb,
             ft.Row(
@@ -716,6 +968,7 @@ def main(page: ft.Page) -> None:
                 ],
             ),
             report_summary,
+            _emergency_banner(),
             report_results_col,
         ],
     )
@@ -763,7 +1016,7 @@ def main(page: ft.Page) -> None:
 
         ics_bytes = generate_ics(med_entries).encode("utf-8")
         try:
-            saved_path = await file_picker.save_file(
+            saved_path = await ft.FilePicker().save_file(
                 dialog_title="Save MedMate reminders (.ics)",
                 file_name="medmate_reminders.ics",
                 file_type=ft.FilePickerFileType.CUSTOM,
