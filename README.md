@@ -33,7 +33,7 @@ A single-codebase Android and iOS mobile app built with **Python** and **Flet 1.
 - Groups verified reminders by time of day (`Morning`, `Afternoon`, `Evening`, `Bedtime`) and exports RFC 5545 calendar reminders (`.ics`).
 
 ### Privacy & Design
-- No login, no backend server, no network calls, and no persistence of patient data.
+- No login, no MedMate backend server, and no persistence of patient data (photos and scanned PDFs are sent only to Google's Gemini API when you consent).
 - Clean teal Material 3 theme, large readable text, two tabs, built-in sample data for demos.
 
 ## Project Structure
