@@ -4,13 +4,10 @@ import httpx
 import pytest
 
 from scanner import (
-    DEFAULT_GEMINI_MODEL,
     MAX_FILE_SIZE_BYTES,
     ScanError,
     extract_report_text,
     extract_with_gemini,
-    load_gemini_api_key,
-    load_gemini_model,
     resize_image_bytes,
     validate_and_load_file,
 )
@@ -86,7 +83,7 @@ def test_text_pdf_extracts_locally_without_gemini_or_consent():
     assert selected.is_pdf
     assert selected.page_count == 1
 
-    result = extract_report_text(selected, api_key="", consent_given=False)
+    result = extract_report_text(selected, consent_given=False)
     assert result.source == "text_pdf"
     assert result.used_gemini is False
     assert "Hemoglobin 10.2 g/dL 12.0 - 15.5" in result.text
@@ -97,32 +94,27 @@ def test_scanned_pdf_falls_back_to_gemini_and_requires_consent():
     selected = validate_and_load_file("scan.pdf", scanned_pdf)
 
     with pytest.raises(ScanError, match="consent"):
-        extract_report_text(selected, api_key="test-key", consent_given=False)
+        extract_report_text(selected, consent_given=False)
 
 
-def test_gemini_requires_api_key():
-    selected = validate_and_load_file("report.jpg", b"\xff\xd8\xff\xe0fakejpeg")
-    with pytest.raises(ScanError, match="GEMINI_API_KEY is missing"):
-        extract_with_gemini(selected, api_key="   ", consent_given=True)
+@pytest.fixture(autouse=True)
+def configure_backend(monkeypatch):
+    monkeypatch.setattr("scanner.BACKEND_URL", "https://scanner.example")
 
 
-def test_load_gemini_api_key_from_env_file(tmp_path, monkeypatch):
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    env_file = tmp_path / ".env"
-    env_file.write_text('# comment\nexport GEMINI_API_KEY="secret=value"\n', encoding="utf-8")
-    assert load_gemini_api_key(env_file) == "secret=value"
-
-
-def test_load_gemini_api_key_missing_returns_empty(tmp_path, monkeypatch):
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    assert load_gemini_api_key(tmp_path / ".env") == ""
+def test_unconfigured_backend(monkeypatch):
+    monkeypatch.setattr("scanner.BACKEND_URL", "")
+    selected = validate_and_load_file("report.jpg", b"fake")
+    with pytest.raises(ScanError, match="unavailable"):
+        extract_with_gemini(selected, consent_given=True)
 
 
 def test_gemini_success_extracts_clean_lines():
     selected = validate_and_load_file("report.png", b"\x89PNGfakepng")
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.headers["x-goog-api-key"] == "demo-key"
+        assert "x-goog-api-key" not in request.headers
+        assert str(request.url) == "https://scanner.example/scan"
         return httpx.Response(
             200,
             json={
@@ -142,7 +134,6 @@ def test_gemini_success_extracts_clean_lines():
 
     result = extract_with_gemini(
         selected,
-        api_key="demo-key",
         consent_given=True,
         client=_mock_client(handler),
     )
@@ -163,7 +154,6 @@ def test_gemini_handles_blurry_response():
     with pytest.raises(ScanError, match="blurry"):
         extract_with_gemini(
             selected,
-            api_key="demo-key",
             consent_given=True,
             client=_mock_client(handler),
         )
@@ -209,7 +199,6 @@ def test_gemini_logs_steps_without_key_or_report_text(capsys):
 
     extract_with_gemini(
         selected,
-        api_key=secret,
         consent_given=True,
         client=_mock_client(handler),
     )
@@ -251,7 +240,6 @@ def test_gemini_structured_json_with_range_bands_and_ignores_method():
 
     result = extract_with_gemini(
         selected,
-        api_key="demo-key",
         consent_given=True,
         client=_mock_client(handler),
     )
@@ -266,7 +254,7 @@ def test_gemini_structured_json_with_range_bands_and_ignores_method():
 def test_text_pdf_returns_structured_rows():
     pdf_bytes = _make_pdf_bytes("SERUM UREA 52 mg/dL 15 - 45 mg/dL")
     selected = validate_and_load_file("urea.pdf", pdf_bytes)
-    result = extract_report_text(selected, api_key="", consent_given=False)
+    result = extract_report_text(selected, consent_given=False)
     assert result.source == "text_pdf"
     assert result.used_gemini is False
     assert len(result.rows) == 1
@@ -283,10 +271,9 @@ def test_gemini_handles_wrong_api_key():
             json={"error": {"message": "API key not valid. Please pass a valid API key."}},
         )
 
-    with pytest.raises(ScanError, match="Invalid Gemini API key"):
+    with pytest.raises(ScanError, match="unavailable"):
         extract_with_gemini(
             selected,
-            api_key="bad-key",
             consent_given=True,
             client=_mock_client(handler),
         )
@@ -301,45 +288,9 @@ def test_gemini_handles_no_internet():
     with pytest.raises(ScanError, match="No internet"):
         extract_with_gemini(
             selected,
-            api_key="demo-key",
             consent_given=True,
             client=_mock_client(handler),
         )
-
-
-def test_load_gemini_model_from_env_and_default(tmp_path, monkeypatch):
-    monkeypatch.delenv("GEMINI_MODEL", raising=False)
-    assert load_gemini_model(tmp_path / ".env") == DEFAULT_GEMINI_MODEL
-
-    env_file = tmp_path / ".env"
-    env_file.write_text("GEMINI_MODEL=gemini-3.1-flash-lite\n", encoding="utf-8")
-    assert load_gemini_model(env_file) == "gemini-3.1-flash-lite"
-
-
-def test_gemini_handles_404_model_not_found_and_logs_without_key(capsys):
-    selected = validate_and_load_file("report.jpg", b"\xff\xd8\xff")
-    secret = "super-secret-demo-key"
-
-    def handler(_: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            404,
-            json={"error": {"message": f"Model not found (echo {secret})"}},
-        )
-
-    with pytest.raises(ScanError, match="not available"):
-        extract_with_gemini(
-            selected,
-            api_key=secret,
-            consent_given=True,
-            model="bad-model-name",
-            client=_mock_client(handler),
-        )
-
-    err = capsys.readouterr().err
-    assert "HTTP 404" in err
-    assert "bad-model-name" in err
-    assert secret not in err
-    assert "[REDACTED]" in err
 
 
 def test_gemini_structured_json_response_formats_without_inventing():
@@ -370,7 +321,6 @@ def test_gemini_structured_json_response_formats_without_inventing():
 
     result = extract_with_gemini(
         selected,
-        api_key="demo-key",
         consent_given=True,
         client=_mock_client(handler),
     )
@@ -389,115 +339,9 @@ def test_gemini_structured_json_blurry_status():
     with pytest.raises(ScanError, match="blurry"):
         extract_with_gemini(
             selected,
-            api_key="demo-key",
             consent_given=True,
             client=_mock_client(handler),
         )
-
-
-def test_resize_large_image_reduces_dimensions_and_never_logs_key(capsys):
-    import io
-    from PIL import Image
-
-    buf = io.BytesIO()
-    Image.new("RGB", (3200, 2400), color=(240, 240, 240)).save(buf, format="PNG")
-    big_png = buf.getvalue()
-
-    resized, mime = resize_image_bytes(big_png, "image/png", max_dim=1600)
-    assert mime == "image/jpeg"
-    assert len(resized) < len(big_png)
-    with Image.open(io.BytesIO(resized)) as out_img:
-        assert max(out_img.size) <= 1600
-
-    err = capsys.readouterr().err
-    assert "Image resized:" in err
-
-
-def test_gemini_logs_steps_without_key_or_report_text(capsys):
-    selected = validate_and_load_file("report.png", b"\x89PNGfakepng")
-    secret = "AIzaSecretDemoKey12345"
-
-    def handler(_: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            json={
-                "candidates": [
-                    {
-                        "content": {
-                            "parts": [
-                                {"text": '{"status": "ok", "rows": [{"name": "Hemoglobin", "value": "10.2", "unit": "g/dL", "range": "12.0 - 15.5"}]}'}
-                            ]
-                        }
-                    }
-                ]
-            },
-        )
-
-    extract_with_gemini(
-        selected,
-        api_key=secret,
-        consent_given=True,
-        client=_mock_client(handler),
-    )
-    err = capsys.readouterr().err
-    assert "Consent check: consent_given=True" in err
-    assert "Gemini request started:" in err
-    assert "Gemini response received: status=200" in err
-    assert secret not in err
-    assert "Hemoglobin" not in err
-
-
-def test_gemini_structured_json_with_range_bands_and_ignores_method():
-    selected = validate_and_load_file("report.png", b"\x89PNGfakepng")
-
-    def handler(_: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            json={
-                "candidates": [
-                    {
-                        "content": {
-                            "parts": [
-                                {
-                                    "text": (
-                                        '{"status": "ok", "rows": ['
-                                        '{"name": "Method : Urease/Cobas Pure", "value": "", "unit": "", "reference_range": "", "range_bands": []},'
-                                        '{"name": "SERUM UREA", "value": "52", "unit": "mg/dL", "reference_range": "15 - 45", "range_bands": []},'
-                                        '{"name": "Total Cholesterol", "value": "218", "unit": "mg/dL", "reference_range": "", '
-                                        '"range_bands": [{"label": "Desirable", "limits": "<200"}, {"label": "Borderline", "limits": "200-240"}, {"label": "High", "limits": ">240"}]}'
-                                        "]}"
-                                    )
-                                }
-                            ]
-                        }
-                    }
-                ]
-            },
-        )
-
-    result = extract_with_gemini(
-        selected,
-        api_key="demo-key",
-        consent_given=True,
-        client=_mock_client(handler),
-    )
-    assert len(result.rows) == 2
-    assert result.rows[0].name == "SERUM UREA"
-    assert result.rows[0].value == "52"
-    assert result.rows[1].name == "Total Cholesterol"
-    assert len(result.rows[1].range_bands) == 3
-    assert result.rows[1].range_bands[1].label == "Borderline"
-
-
-def test_text_pdf_returns_structured_rows():
-    pdf_bytes = _make_pdf_bytes("SERUM UREA 52 mg/dL 15 - 45 mg/dL")
-    selected = validate_and_load_file("urea.pdf", pdf_bytes)
-    result = extract_report_text(selected, api_key="", consent_given=False)
-    assert result.source == "text_pdf"
-    assert result.used_gemini is False
-    assert len(result.rows) == 1
-    assert result.rows[0].name == "SERUM UREA"
-    assert result.rows[0].value == "52"
 
 
 def test_gemini_handles_rate_limit():
@@ -509,7 +353,6 @@ def test_gemini_handles_rate_limit():
     with pytest.raises(ScanError, match="rate limit"):
         extract_with_gemini(
             selected,
-            api_key="demo-key",
             consent_given=True,
             client=_mock_client(handler),
         )

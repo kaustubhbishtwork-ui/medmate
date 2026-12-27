@@ -9,13 +9,13 @@ A single-codebase Android and iOS mobile app built with **Python** and **Flet 1.
 ### 1. My report (`src/labs.py`, `src/scanner.py`)
 - **Report scanning:**
   - **Upload report:** Pick JPG, PNG, or PDF files via `ft.FilePicker` (works in the Flet companion app).
-  - **Take photo:** In the Flet companion app, opens your phone's photo picker (`FilePickerFileType.IMAGE`) with a clear note to snap the photo in your Camera app first. *(Direct in-app live camera requires `flet-camera` in a standalone APK/IPA build.)*
+  - **Take photo** opens a silent camera preview on Android and iOS. Use Upload to select an existing report.
   - **Preview** with **Retake / replace** and **Remove** options.
   - **Text PDFs** are extracted **locally on your device** with `pypdf` (nothing is sent to Google).
   - **Photos & scanned PDFs** use Google's **Gemini API** over HTTPS (`httpx`) to copy out `Test Name Value Unit Reference Range` without guessing unreadable values. No Tesseract is used.
-  - **Privacy & consent:** `GEMINI_API_KEY` is loaded from a local `.env` file in the project folder (copy `.env.example` to `.env`). The app never asks for, prints, logs, or commits the key, and `.env` is excluded from git and app builds (`[tool.flet.app] exclude`). Images/scanned PDFs are sent to Google **only** after you tick the explicit consent checkbox. If the key is missing, a clear message is shown and manual typing keeps working.
+  - **Privacy and consent** — only after confirmation does the app send an image or scanned PDF through the Render backend to Gemini.
   - **Confirmation gate:** Extracted lines are placed in the editable text box, and you must tick **"I have checked these extracted lines against the original report"** before analyzing. Editing the text clears the tick.
-  - Clear error messages for unsupported/large files, permission errors, no internet, wrong API key, rate limits, and blurry photos — manual typing always remains available.
+  - Clear error messages for unsupported/large files, permission errors, no internet, service errors, rate limits, and blurry photos — manual typing always remains available.
 - **Manual entry & analysis (`src/labs.py`):**
   - Multiline input, one test per line: `Name Value Unit ReferenceRange` (example: `Hemoglobin 10.2 g/dL 12.0 - 15.5`).
   - Supports closed ranges (`4.0 - 5.6`, `12.0–15.5`, `4.0 to 5.6`), one-sided bounds (`< 200`, `<= 100`, `> 40`, `>= 60`), and numbers with commas (`12,400`).
@@ -33,96 +33,50 @@ A single-codebase Android and iOS mobile app built with **Python** and **Flet 1.
 - Groups verified reminders by time of day (`Morning`, `Afternoon`, `Evening`, `Bedtime`) and exports RFC 5545 calendar reminders (`.ics`).
 
 ### Privacy & Design
-- No login, no MedMate backend server, and no persistence of patient data (photos and scanned PDFs are sent only to Google's Gemini API when you consent).
+- No login. The backend processes reports in memory. Review provider retention and privacy terms before using real reports.
 - Clean teal Material 3 theme, large readable text, two tabs, built-in sample data for demos.
 
-## Project Structure
 
-```text
-medmate/
-├── pyproject.toml       # Pinned flet==1.2.0, pytest dev dependency, [tool.flet] config
-├── README.md
-├── src/
-│   ├── main.py          # Flet UI
-│   ├── labs.py          # Lab report parser & plain-language explainer
-│   ├── meds.py          # Medicine parser, schedule builder & .ics generator
-│   └── scanner.py       # File validation, pypdf extraction & Gemini API client
-└── tests/
-    ├── test_labs.py     # pytest tests for labs.py
-    ├── test_meds.py     # pytest tests for meds.py
-    └── test_scanner.py  # pytest tests for scanner.py
-```
+## Development
 
-## Setup & Running Locally
+Use Python 3.11+ and run:
 
-Requires **Python 3.10+** and [uv](https://docs.astral.sh/uv/) (or `pip`).
+    uv sync --frozen --extra dev
+    uv run --extra dev pytest
+    uv run --extra dev flet run src/main.py
 
-```bash
-cd medmate
-uv sync --extra dev
-```
+## Render
 
-For photo/scanned-PDF reading with Gemini, copy `.env.example` to `.env` and add your key:
-```bash
-cp .env.example .env
-# Then set GEMINI_API_KEY=... in .env (never committed, excluded from app builds)
-```
+GitHub only needs render.yaml at the root and backend/main.py, backend/prompt.py and backend/requirements.txt for deployment. The mobile code and tests can live in the same private repository. Keep local environment files and signing credentials out of Git.
 
-Run tests:
-```bash
-uv run pytest
-```
+1. Connect the repository containing this revision in Render and create a Blueprint from render.yaml. Supply GEMINI_API_KEY only in the Render dashboard. Optionally set GEMINI_MODEL to a model supported by your account.
+2. Check GET /health on the assigned HTTPS origin, then POST a synthetic JPEG to /scan with Content-Type image/jpeg. Health only checks service availability.
+3. Set BACKEND_URL in src/scanner.py to that verified public HTTPS origin without /scan and rebuild. Leave it empty for local-only operation. Never put credentials in the URL, source or app assets.
 
-Run the app on your computer:
-```bash
-uv run flet run src/main.py
-```
+The endpoint accepts raw JPEG, PNG and PDF bodies up to 10 MiB and checks file signatures. It allows three concurrent uploads/scans, five requests per observed client address and 30 total per minute per worker. Behind a proxy clients may share an address. Use one worker. Counters reset on restart. Set provider quotas and add shared limiting and authentication before wider distribution. Free service cold starts can exceed the app timeout. Retry after warmup.
 
-## Running on a Phone (Live Preview)
+## Android
 
-1. Install the **Flet** app on your phone from Google Play (Android) or the App Store (iOS).
-2. Connect your computer and phone to the **same Wi-Fi network**.
-3. Run:
-   ```bash
-   uv run flet run --android src/main.py
-   # or for iOS
-   uv run flet run --ios src/main.py
-   ```
-4. Scan the QR code shown in your terminal with the Flet app (or your phone camera).
+Run the following from the repository root after setup.
 
-## Building Standalone Packages
+    uv run --extra dev flet build apk
+    adb install -r build/apk/app-release.apk
 
-### Android APK
-Can be built on Windows, macOS, or Linux. On the first run, Flet will set up/download the required Flutter, Java, and Android SDK tooling.
+On Windows, if Flutter reports that plugins require symlink support, enable Developer Mode or rename only the generated build/flutter/windows directory to windows-unused and rerun the Android build.
 
-```bash
-uv run flet build apk
-```
+Check the actual output filename in build/apk. Configure a private release keystore outside the project for distribution. The application root is src. Keep server files, tests and credentials outside it.
 
-For Google Play distribution, build an App Bundle instead:
-```bash
-uv run flet build aab
-```
+## iOS on a Mac
 
-### iOS IPA
-Building an `.ipa` **requires macOS** with **Xcode**, **CocoaPods**, and an **Apple Developer Program** account (bundle ID, signing certificate, and provisioning profile).
+1. Install Xcode 15+ with iOS tooling, open it to accept the license and install components, and install CocoaPods 1.16+, uv and Python. Run the development setup above.
+2. Run `uv run --extra dev flet build ios-simulator` and test file selection, local PDF extraction and calendar export.
+3. Register org.medmate.medmate with your Apple Developer team or change bundle_id to an available identifier first. Install the matching certificate and provisioning profile in Xcode.
+4. Run the signed build below with your team ID. Use Xcode or Transporter to distribute through TestFlight. Test camera grant, denial, capture, cancel and retake on a physical device.
 
-```bash
-# For iOS Simulator testing (macOS only)
-uv run flet build ios-simulator
+    uv run --extra dev flet build ipa --ios-team-id YOUR_TEAM_ID
 
-# For real devices / TestFlight / App Store
-uv run flet build ipa \
-  --ios-team-id "YOUR_TEAM_ID" \
-  --ios-signing-certificate "Apple Distribution" \
-  --ios-provisioning-profile "Your_Profile_Name"
-```
+## Dependency checks
 
-## What Could Not Be Tested in This Environment
+Flet, flet-camera and flet-permission-handler target Android and iOS at 1.2.0. HTTPX and pypdf use pure Python for the operations here. Pillow resizing is optional on desktop and omitted from mobile requirements. FastAPI and Uvicorn run separately on Render. All 15 Python runtime packages resolved with binary-only checks for CPython 3.14 on arm64 iOS and arm64/x86_64 iOS simulators. Flutter plugins still need Mac compilation and physical device testing.
 
-- **Interactive UI rendering and small-screen layout** on a real Android/iOS device or Flet mobile client (no emulator/phone attached).
-- **Live `ft.FilePicker.pick_files` and `ft.FilePicker.save_file` dialogs** on Android and iOS scoped storage.
-- **Live Gemini API calls** with a real API key and real lab report photos/scanned PDFs (Gemini responses, blurry image, invalid key, rate limit, and no-internet cases were tested with mocked `httpx` transports).
-- **Android APK compilation (`flet build apk`)** — requires Flutter/Android SDK tooling.
-- **iOS IPA compilation (`flet build ipa`)** — requires macOS, Xcode, and Apple Developer signing credentials.
-- **In-app live camera (`flet-camera`)** — not included in Option A because it requires a standalone APK/IPA build instead of the generic Flet companion app.
+[Flet Android](https://flet.dev/docs/publish/android/) · [Flet iOS](https://flet.dev/docs/publish/ios/) · [Render Blueprints](https://render.com/docs/blueprint-spec)

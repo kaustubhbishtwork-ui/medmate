@@ -7,3 +7,10 @@ __pycache__/
 .pytest_cache/
 build/
 dist/
+build-apk*.log
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.p12
+*.mobileprovision

@@ -1,6 +1,6 @@
 """MedMate — mobile-friendly Flet app for understanding lab reports and organising medicines.
 
-No login, no server, no persistence of patient data.
+No login, no persistence of patient data.
 Not medical advice. Does not diagnose or prescribe.
 """
 
@@ -11,6 +11,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import flet as ft
+import flet_camera as fc
+import flet_permission_handler as ph
 
 from advice import EMERGENCY_NOTICE, get_result_advice
 from labs import (
@@ -38,7 +40,7 @@ from scanner import (
     SelectedReportFile,
     extract_report_text,
     extract_text_from_pdf,
-    load_gemini_api_key,
+    BACKEND_URL,
     log_step,
     validate_and_load_file,
 )
@@ -95,7 +97,7 @@ def _disclaimer_banner() -> ft.Container:
                 ft.Text(
                     "Not medical advice — for understanding and organisation only. "
                     "Do not enter personal details. Nothing is stored. "
-                    "Photos and scanned PDFs are sent to Google's Gemini API only after your consent.",
+                    "Photos and scanned PDFs are sent via MedMate on Render to Google's Gemini API only after your consent.",
                     color=ft.Colors.AMBER_900,
                     size=13,
                     weight=ft.FontWeight.W_500,
@@ -537,7 +539,7 @@ def main(page: ft.Page) -> None:
         scan_status_text.visible = bool(msg)
 
     gemini_consent_cb = ft.Checkbox(
-        label="I agree to send this image/PDF to Google's Gemini API to read the text.",
+        label="I agree to send this image/PDF via MedMate on Render to Google's Gemini API to read the text.",
         value=False,
         active_color=ft.Colors.TEAL_700,
     )
@@ -550,20 +552,66 @@ def main(page: ft.Page) -> None:
         _set_scan_status("")
         page.update()
 
+    async def capture_report():
+        status = await ph.PermissionHandler().request(ph.Permission.CAMERA)
+        if status != ph.PermissionStatus.GRANTED:
+            raise PermissionError
+        camera = fc.Camera(width=280, height=360)
+        result = asyncio.get_running_loop().create_future()
+
+        async def cancel(e):
+            if not result.done():
+                result.set_result([])
+
+        async def capture(e):
+            shutter.disabled = True
+            page.update()
+            try:
+                data = await camera.take_picture()
+                if not result.done():
+                    result.set_result([ft.FilePickerFile(
+                        id=0, name="report.jpg", size=len(data), bytes=data
+                    )])
+            except Exception as exc:
+                if not result.done():
+                    result.set_exception(exc)
+
+        shutter = ft.Button("Capture", disabled=True, on_click=capture)
+        dialog = ft.AlertDialog(
+            modal=True, content=camera, on_dismiss=cancel,
+            actions=[ft.TextButton("Cancel", on_click=cancel), shutter],
+        )
+        page.show_dialog(dialog)
+        try:
+            cameras = await camera.get_available_cameras()
+            if not cameras:
+                raise RuntimeError("Camera unavailable")
+            rear = next((c for c in cameras
+                         if c.lens_direction == fc.CameraLensDirection.BACK), cameras[0])
+            await camera.initialize(rear, fc.ResolutionPreset.VERY_HIGH, enable_audio=False)
+            shutter.disabled = False
+            page.update()
+            return await result
+        finally:
+            if dialog.open:
+                page.pop_dialog()
+
     async def _pick_report_file(is_photo: bool) -> None:
         last_source_is_photo[0] = is_photo
         scan_progress.visible = True
-        _set_scan_status("Opening photo picker..." if is_photo else "Opening file picker...")
+        _set_scan_status("Opening camera..." if is_photo else "Opening file picker...")
         page.update()
         log_step(f"Picker opened: mode={'photo' if is_photo else 'upload'}")
         try:
-            files = await ft.FilePicker().pick_files(with_data=True)
-            print("PICKER RETURNED:", len(files), flush=True)
+            if is_photo and page.platform in (ft.PagePlatform.ANDROID, ft.PagePlatform.IOS):
+                files = await capture_report()
+            else:
+                files = await ft.FilePicker().pick_files(with_data=True)
         except PermissionError:
             log_step("Picker permission denied")
             scan_progress.visible = False
             _set_scan_status(
-                "Permission denied while opening your photos/files. "
+                "Permission denied while opening your camera or files. "
                 "Allow access in your phone settings, or type the lines manually.",
                 is_error=True,
             )
@@ -587,7 +635,7 @@ def main(page: ft.Page) -> None:
             return
 
         picked = files[0]
-        log_step(f"File selected: name={picked.name}, reported_size={picked.size}")
+        log_step("File selected")
         raw_bytes: bytes | None = picked.bytes
         if not raw_bytes:
             log_step("Bytes received: 0 (files[0].bytes was empty)")
@@ -615,7 +663,8 @@ def main(page: ft.Page) -> None:
         selected_file[0] = loaded
         gemini_consent_cb.value = False
         _set_scan_status(
-            "Photo selected. Agree to send to Google below, then tap Extract text."
+            ("Photo selected. Check the consent box below to scan." if BACKEND_URL
+             else "Photo selected. Cloud scanning is unavailable. Enter values manually.")
             if loaded.is_image
             else f"PDF selected ({loaded.page_count or '?'} page(s)). Tap Extract text — text PDFs are read locally."
         )
@@ -627,7 +676,6 @@ def main(page: ft.Page) -> None:
         if current is None:
             _set_scan_status("Please select a photo or PDF first.", is_error=True)
             page.update()
-            print("SCREEN UPDATED", flush=True)
             return
 
         scan_progress.visible = True
@@ -708,7 +756,10 @@ def main(page: ft.Page) -> None:
 
         visual: ft.Control
         if current.is_image:
-            visual = ft.Text(f"Selected: {current.name}")
+            visual = ft.Column(controls=[
+                ft.Text(f"Selected: {current.name}"),
+                ft.Image(src=current.data, height=200, fit=ft.BoxFit.CONTAIN),
+            ])
         else:
             pages_note = f"{current.page_count} page(s)" if current.page_count else "PDF"
             visual = ft.Container(
@@ -767,8 +818,9 @@ def main(page: ft.Page) -> None:
             ),
         ]
 
+        extract_button.disabled = needs_gemini_ui and not BACKEND_URL
         if needs_gemini_ui:
-            has_key = bool(load_gemini_api_key())
+            configured = bool(BACKEND_URL)
             gemini_controls: list[ft.Control] = [
                 ft.Text(
                     "Reading photos & scanned PDFs uses Google's Gemini API. "
@@ -777,7 +829,7 @@ def main(page: ft.Page) -> None:
                     color=ft.Colors.BLUE_GREY_900,
                 ),
             ]
-            if not has_key:
+            if not configured:
                 gemini_controls.append(
                     ft.Container(
                         bgcolor=ft.Colors.ORANGE_50,
@@ -785,14 +837,14 @@ def main(page: ft.Page) -> None:
                         border_radius=6,
                         padding=ft.Padding.all(8),
                         content=ft.Text(
-                            "GEMINI_API_KEY is missing. Add it to the .env file in the project folder "
-                            "to scan photos/scanned PDFs, or type the report lines manually below.",
+                            "Cloud scanning is unavailable. Type the report lines manually below.",
                             size=12,
                             color=ft.Colors.ORANGE_900,
                         ),
                     )
                 )
-            gemini_controls.append(gemini_consent_cb)
+            else:
+                gemini_controls.append(gemini_consent_cb)
             controls.append(
                 ft.Container(
                     bgcolor=ft.Colors.BLUE_GREY_50,
@@ -940,8 +992,7 @@ def main(page: ft.Page) -> None:
                 ],
             ),
             ft.Text(
-                "In the Flet companion app, 'Take photo' opens your photo picker "
-                "(take a photo with your Camera app first). In-app live camera requires a standalone APK build.",
+                "Use Upload for an existing photo or PDF.",
                 size=12,
                 color=ft.Colors.BLUE_GREY_600,
             ),

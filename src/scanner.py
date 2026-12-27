@@ -9,11 +9,9 @@ Safety rules:
 
 from __future__ import annotations
 
-import base64
 from dataclasses import dataclass
 import io
 import json
-import os
 from pathlib import Path
 import sys
 import time
@@ -65,44 +63,9 @@ def resize_image_bytes(
         # Keep original bytes if image decoding/resizing is unsupported (e.g. minimal test stubs)
         return data, mime_type
     return data, mime_type
-DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_ENV_PATH = PROJECT_ROOT / ".env"
+# Public HTTPS origin only. Leave empty until the Render deployment is verified.
+BACKEND_URL = ""
 
-
-def _read_env_var(name: str, env_path: Path | None = None) -> str:
-    """Read a single key from a .env file (or environment) without printing or logging it."""
-    target = env_path if env_path is not None else DEFAULT_ENV_PATH
-    if target.is_file():
-        try:
-            for raw_line in target.read_text(encoding="utf-8").splitlines():
-                line = raw_line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                if line.startswith("export "):
-                    line = line[7:].strip()
-                if "=" not in line:
-                    continue
-                key, value = line.split("=", 1)
-                if key.strip() != name:
-                    continue
-                cleaned = value.strip()
-                if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ('"', "'"):
-                    cleaned = cleaned[1:-1]
-                return cleaned.strip()
-        except OSError:
-            return ""
-    return os.environ.get(name, "").strip()
-
-
-def load_gemini_api_key(env_path: Path | None = None) -> str:
-    """Load GEMINI_API_KEY from a .env file (or environment) without printing or logging it."""
-    return _read_env_var("GEMINI_API_KEY", env_path)
-
-
-def load_gemini_model(env_path: Path | None = None) -> str:
-    """Load GEMINI_MODEL from a .env file (or environment), defaulting to gemini-3.5-flash-lite."""
-    return _read_env_var("GEMINI_MODEL", env_path) or DEFAULT_GEMINI_MODEL
 
 SUPPORTED_EXTENSIONS: dict[str, str] = {
     ".jpg": "image/jpeg",
@@ -112,29 +75,6 @@ SUPPORTED_EXTENSIONS: dict[str, str] = {
 }
 
 SourceKind = Literal["text_pdf", "gemini_image", "gemini_scanned_pdf"]
-
-_GEMINI_PROMPT = (
-    "Transcribe a medical lab report image or scanned PDF into JSON.\n"
-    "Return a JSON object with this exact shape:\n"
-    '{"status": "ok", "rows": ['
-    '{"name": "...", "value": "...", "unit": "...", "reference_range": "...", '
-    '"range_bands": [{"label": "...", "limits": "..."}]}]}\n'
-    "Rules:\n"
-    "- Produce ONE object per lab test. Join a test's name, value, unit, and range even when they span multiple lines.\n"
-    "- NEVER treat 'Method:', 'Instrument:', 'Specimen:', 'Sample:', 'Remark:', or patient header lines as tests.\n"
-    "- Copy ONLY what is clearly printed on the page.\n"
-    "- NEVER guess, infer, estimate, or invent any missing value, unit, or reference range.\n"
-    "- If a field is not printed, leave it as \"\" (or [] for range_bands).\n"
-    "- For banded ranges (e.g. Desirable <200 / Borderline 200-240 / High >240), put each band in range_bands "
-    "with its exact printed label and limits, and leave reference_range as \"\".\n"
-    "- Preserve numbers, commas (including Indian commas like 1,25,000), word results (Positive/Negative), "
-    "and age/sex ranges exactly as printed.\n"
-    "- Omit personal identifiers (patient name, ID, phone, address, doctor name).\n"
-    "- If the whole image is too blurry, dark, or not a lab report, return:\n"
-    '  {"status": "blurry", "rows": []}\n'
-    "- Do not calculate High/Low/Normal, and do not add commentary, markdown, or diagnoses."
-)
-
 
 class ScanError(Exception):
     """User-facing error raised during report validation or text extraction."""
@@ -330,74 +270,32 @@ def _parse_gemini_response_text(payload: dict) -> str:
     return text
 
 
-def _log_gemini_error(status_code: int, model: str, err_msg: str, api_key: str) -> None:
-    """Print Google's error message to the terminal without ever revealing the API key."""
-    safe_msg = err_msg.replace(api_key, "[REDACTED]") if api_key else err_msg
-    print(
-        f"[MedMate] Gemini API error HTTP {status_code} (model={model}): {safe_msg}",
-        file=sys.stderr,
-    )
-
-
 def extract_with_gemini(
     file: SelectedReportFile,
     *,
-    api_key: str,
     consent_given: bool,
-    model: str | None = None,
     timeout: float = 45.0,
     client: httpx.Client | None = None,
 ) -> ExtractionResult:
-    """Send an image or scanned PDF to the Gemini API after checking consent and API key."""
+    """Send an image or scanned PDF to the Gemini API after checking consent."""
     log_step(f"Consent check: consent_given={consent_given}")
     if not consent_given:
         raise ScanError(
             "Please tick the consent box to agree before sending this file to Google's Gemini API."
         )
 
-    cleaned_key = api_key.strip()
-    if not cleaned_key:
-        raise ScanError(
-            "GEMINI_API_KEY is missing. Add it to the .env file in the project folder "
-            "to read photos or scanned PDFs, or type the report lines manually."
-        )
-
+    if not BACKEND_URL.startswith("https://"):
+        raise ScanError("Cloud scanning is unavailable. Type the report lines manually.")
     send_bytes, send_mime = resize_image_bytes(file.data, file.mime_type)
-    resolved_model = (model or load_gemini_model()).strip() or DEFAULT_GEMINI_MODEL
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{resolved_model}:generateContent"
-    encoded_data = base64.b64encode(send_bytes).decode("ascii")
-    payload = {
-        "contents": [
-            {
-                "parts": [
-                    {"text": _GEMINI_PROMPT},
-                    {
-                        "inline_data": {
-                            "mime_type": send_mime,
-                            "data": encoded_data,
-                        }
-                    },
-                ]
-            }
-        ],
-        "generationConfig": {
-            "temperature": 0.0,
-            "responseMimeType": "application/json",
-        },
-    }
-    headers = {
-        "Content-Type": "application/json",
-        "x-goog-api-key": cleaned_key,
-    }
-
-    log_step(
-        f"Gemini request started: model={resolved_model}, mime={send_mime}, bytes={len(send_bytes)}"
-    )
+    log_step("Gemini request started: via MedMate")
     t0 = time.monotonic()
     owns_client = client is None
     http_client = client or httpx.Client(timeout=timeout)
     try:
-        response = http_client.post(url, json=payload, headers=headers)
+        response = http_client.post(
+            BACKEND_URL.rstrip("/") + "/scan", content=send_bytes,
+            headers={"Content-Type": send_mime}, follow_redirects=False,
+        )
     except httpx.TimeoutException as exc:
         log_step(f"Gemini request timed out after {time.monotonic() - t0:.1f}s")
         raise ScanError(
@@ -417,46 +315,12 @@ def extract_with_gemini(
         f"Gemini response received: status={response.status_code}, elapsed={time.monotonic() - t0:.2f}s"
     )
 
-    if response.status_code >= 400:
-        err_msg = ""
-        try:
-            err_msg = (response.json().get("error") or {}).get("message", "")
-        except Exception:
-            pass
-        _log_gemini_error(response.status_code, resolved_model, err_msg or response.text[:300], cleaned_key)
-
-    if response.status_code == 404:
-        raise ScanError(
-            f"The configured Gemini model ('{resolved_model}') is not available. "
-            "Check GEMINI_MODEL in your .env file, or type the report lines manually."
-        )
-    if response.status_code in (400, 401, 403):
-        err_msg = ""
-        try:
-            err_msg = (response.json().get("error") or {}).get("message", "")
-        except Exception:
-            pass
-        if "api key" in err_msg.lower() or "api_key" in err_msg.lower() or response.status_code in (401, 403):
-            raise ScanError(
-                "Invalid Gemini API key or permission denied. Check your key and try again."
-            )
-        raise ScanError(
-            "Gemini could not process this file. "
-            "Try a smaller or clearer file, or type the lines manually."
-        )
     if response.status_code == 429:
-        raise ScanError(
-            "Gemini API rate limit reached. Wait a moment and try again, or type the lines manually."
-        )
-    if response.status_code >= 500:
-        raise ScanError(
-            "Google's Gemini service is temporarily unavailable. Try again shortly or type manually."
-        )
-    if response.status_code >= 400:
-        raise ScanError(
-            f"Unexpected error from Gemini (HTTP {response.status_code}). "
-            "You can still type the report lines manually."
-        )
+        raise ScanError("Scan rate limit reached. Please wait and retry.")
+    if response.status_code == 413:
+        raise ScanError("File too large for scanning.")
+    if response.status_code != 200:
+        raise ScanError("Cloud scanning is unavailable. Try again later.")
 
     try:
         data = response.json()
@@ -484,9 +348,7 @@ def extract_with_gemini(
 def extract_report_text(
     file: SelectedReportFile,
     *,
-    api_key: str | None = None,
     consent_given: bool = False,
-    model: str | None = None,
     client: httpx.Client | None = None,
 ) -> ExtractionResult:
     """Extract text locally for text PDFs; use Gemini API for photos and scanned PDFs."""
@@ -506,12 +368,4 @@ def extract_report_text(
                 rows=tuple(pdf_rows),
                 unreadable=tuple(pdf_unreadable),
             )
-    resolved_key = load_gemini_api_key() if api_key is None else api_key
-    resolved_model = load_gemini_model() if model is None else model
-    return extract_with_gemini(
-        file,
-        api_key=resolved_key,
-        consent_given=consent_given,
-        model=resolved_model,
-        client=client,
-    )
+    return extract_with_gemini(file, consent_given=consent_given, client=client)

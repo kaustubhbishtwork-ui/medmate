@@ -3,14 +3,18 @@ name = "medmate"
 version = "0.1.0"
 description = "Understand lab reports and organise medicines safely without storing patient data."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "flet==1.2.0",
+    "flet-camera==1.2.0",
+    "flet-permission-handler==1.2.0",
+    "httpx==0.29.0",
     "pypdf==7.4.2",
 ]
 
 [project.optional-dependencies]
 dev = [
+    "fastapi==0.168.5", "uvicorn==0.58.0", "flet[cli]==1.2.0", "pillow>=11",
     "pytest==8.3.5",
 ]
 
@@ -20,10 +24,21 @@ product = "MedMate"
 company = "MedMate Hackathon Team"
 copyright = "Not medical advice. For education and organisation only."
 
+bundle_id = "org.medmate.medmate"
+
+[tool.flet.android.permission]
+"android.permission.INTERNET" = true
+"android.permission.CAMERA" = true
+"android.permission.READ_MEDIA_IMAGES" = true
+
+[tool.flet.ios.info]
+NSCameraUsageDescription = "Take a photo of your lab report."
+NSPhotoLibraryUsageDescription = "Choose a lab report photo to review."
+
 [tool.flet.app]
 path = "src"
-exclude = [".env", ".env.*"]
+exclude = [".env", ".env.*", ".venv", "tests", "picker_test.py", "__pycache__", "*.pyc"]
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 testpaths = ["tests"]
